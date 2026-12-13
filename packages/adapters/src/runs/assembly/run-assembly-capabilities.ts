@@ -38,6 +38,7 @@ import { sandboxKindCapabilities } from "../../computers/sandbox/sandbox-kind-ca
 import { grantedPhones } from "../../devices/registry/paired-phones.js";
 import { PHONE_APP_USAGE_TOOL } from "../../devices/tools/phone-app-usage.tool-definition.js";
 import type { RunMediaSources } from "../../media/media-sources.js";
+import { meetingBotToolAccess } from "../../meetings/meeting-tools.js";
 import { teamChatRunCapabilities } from "../../messaging/team-chat/team-chat-tools.js";
 import { approvedModelCreditOffering } from "../../model-credits/offerings.js";
 import { resolveDeploymentModel } from "../../models/deployment-model.js";
@@ -817,6 +818,7 @@ export async function selectRunTools(
       historyRetrievalEnabled: contextStrategy !== "current" && !unknownChannelSourceId,
       historyMyChats: myChatsAllowed,
       ownPromptOnly: ownerComputerRoutine,
+      meetingsEnabled: meetingBotToolAccess(deps, run, parts),
       routineItemsEnabled: Boolean(parts.records.routineItems),
       meetingTranscriptsAvailable: parts.meetingTranscriptsAvailable,
       teamChatCapabilities: await teamChatRunCapabilities(deps, run, conversationThread),

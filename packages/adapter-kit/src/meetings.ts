@@ -12,6 +12,8 @@ export interface MeetingJoinRequest {
   platform: MeetingPlatform;
   botName: string;
   expiresAt: Date;
+  /** Future time the provider should join the meeting; omit to join immediately. */
+  joinAt?: Date;
   mediaUrl?: string;
   /** The media page can process live speech and reply aloud. Disclose this on joining. */
   liveVoice?: boolean;

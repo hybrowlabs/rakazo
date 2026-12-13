@@ -19,6 +19,11 @@ import {
 } from "../../credential-proxy/credential-proxy.tool-definition.js";
 import { PHONE_APP_USAGE_TOOL } from "../../devices/tools/phone-app-usage.tool-definition.js";
 import { READ_MEETING_TRANSCRIPT } from "../../meetings/meeting-chat.tool-definition.js";
+import {
+  LIST_MEETINGS,
+  MEETING_BOT_TOOL_NAMES,
+  MEETING_BOT_WRITE_TOOL_NAMES,
+} from "../../meetings/meeting-tools.tool-definition.js";
 import { selectMemoryTools } from "../../memory/memory-tools.js";
 import {
   BROADCAST_TEAM_CHAT_REPLY,
@@ -60,6 +65,7 @@ export const READ_ONLY_AGENT_TOOLS = new Set([
   "read_history",
   "read_memory_archive",
   READ_MEETING_TRANSCRIPT,
+  LIST_MEETINGS,
   GET_TEAM_CHAT_MESSAGE_LINK,
   READ_USAGE,
   ROUTINE_ITEMS_TOOL,
@@ -149,6 +155,7 @@ const BACKGROUND_DROPPED_TOOL_NAMES: ReadonlySet<string> = new Set([
   "generate_video",
   BROADCAST_TEAM_CHAT_REPLY,
   DELETE_TEAM_CHAT_MESSAGE,
+  ...MEETING_BOT_WRITE_TOOL_NAMES,
 ]);
 
 const PERSON_TRIGGERS: ReadonlySet<string> = new Set(PERSON_RUN_TRIGGERS);
@@ -167,6 +174,7 @@ export const SUBAGENT_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
   "feedback",
   BROADCAST_TEAM_CHAT_REPLY,
   DELETE_TEAM_CHAT_MESSAGE,
+  ...MEETING_BOT_WRITE_TOOL_NAMES,
 ]);
 
 /** Cross-owner agent connections only exist for chat-linked bots, in turns that can talk. */
@@ -193,6 +201,7 @@ export const PRIVATE_CHAT_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
   "ticket_update",
   "ticket_comment",
   ...FLEET_WRITE_TOOL_NAMES,
+  ...MEETING_BOT_WRITE_TOOL_NAMES,
 ]);
 
 export function selectBuiltinToolsForRun(options: {
@@ -209,6 +218,8 @@ export function selectBuiltinToolsForRun(options: {
   historyMyChats?: boolean;
   /** A routine with its owner's computer: only OWN_PROMPT_ONLY_TOOLS. */
   ownPromptOnly?: boolean;
+  /** The bot's owner can send/schedule/manage this bot in meetings in this Space. */
+  meetingsEnabled?: boolean;
   meetingTranscriptsAvailable?: boolean;
   /** What the team chat conversation this run answers in supports; absent outside one. */
   teamChatCapabilities?: {
@@ -369,6 +380,7 @@ export function selectBuiltinToolsForRun(options: {
       (options.historyRetrievalEnabled ||
         !["search_history", "read_history"].includes(tool.name)) &&
       (!options.ownPromptOnly || OWN_PROMPT_ONLY_TOOLS.has(tool.name)) &&
+      ((options.meetingsEnabled && ownChatRun) || !MEETING_BOT_TOOL_NAMES.has(tool.name)) &&
       (options.meetingTranscriptsAvailable || tool.name !== READ_MEETING_TRANSCRIPT) &&
       (options.teamChatCapabilities?.broadcastReply || tool.name !== BROADCAST_TEAM_CHAT_REPLY) &&
       (options.teamChatCapabilities?.messageLinks || tool.name !== GET_TEAM_CHAT_MESSAGE_LINK) &&

@@ -8,7 +8,7 @@ import type {
   MeetingProvider,
 } from "@rakazo/adapter-kit";
 import { MeetingJoinRejected } from "@rakazo/adapter-kit";
-import type { Actor } from "@rakazo/contracts";
+import type { Actor, MeetingPlatform, MeetingStatus } from "@rakazo/contracts";
 import {
   hasLeftMeeting,
   MEETING_LEFT_STATUSES,
@@ -34,6 +34,8 @@ const BACKUP_AFTER = WORK_TIMEOUT + 5_000;
 export const ATTENDANCE_DEADLINE = 8_000;
 export const MEETING_SESSION_DURATION = 2 * 60 * MINUTE + 5 * MINUTE;
 export const MEETING_DAILY_LIMIT = 20;
+export const MIN_MEETING_SCHEDULE_LEAD_MS = MINUTE;
+export const MAX_MEETING_SCHEDULE_AHEAD_MS = 30 * DAY_MS;
 const TRANSCRIPT_DEADLINE = 15 * MINUTE;
 
 type Work = BackgroundJobPayloads["meeting.work"];
@@ -126,11 +128,44 @@ export class MeetingService {
   }
 
   async join(actor: Actor, botId: string, input: string, shareTranscript = false) {
+    await this.startSession(actor, botId, input, { shareTranscript });
+  }
+
+  async startSession(
+    actor: Pick<Actor, "spaceId" | "userId">,
+    botId: string,
+    input: string,
+    options: { shareTranscript?: boolean; scheduledFor?: Date } = {},
+  ): Promise<{
+    id: string;
+    platform: MeetingPlatform;
+    status: MeetingStatus;
+    scheduledFor: Date | null;
+    error?: string;
+  }> {
     this.requireEnabled(actor.spaceId);
     const bot = await this.bot(actor, botId);
     const meeting = parseMeetingUrl(input);
     if (!this.provider().describe().capabilities.platforms.includes(meeting.platform)) {
       throw new ClientError("BAD_REQUEST", "This meeting platform is unavailable.");
+    }
+    const shareTranscript = options.shareTranscript ?? false;
+    const scheduledFor = options.scheduledFor;
+    if (scheduledFor) {
+      const targetMs = scheduledFor.getTime();
+      if (!Number.isFinite(targetMs)) {
+        throw new ClientError("BAD_REQUEST", "join_at must be a valid ISO-8601 timestamp.");
+      }
+      const nowMs = Date.now();
+      if (targetMs < nowMs + MIN_MEETING_SCHEDULE_LEAD_MS) {
+        throw new ClientError(
+          "BAD_REQUEST",
+          "join_at must be at least 1 minute in the future; use join_meeting to join immediately.",
+        );
+      }
+      if (targetMs > nowMs + MAX_MEETING_SCHEDULE_AHEAD_MS) {
+        throw new ClientError("BAD_REQUEST", "join_at can be at most 30 days in the future.");
+      }
     }
     const { prisma, jobs } = this.deps;
     const activeKey = createHash("sha256")
@@ -148,8 +183,12 @@ export class MeetingService {
             tx,
             "count meetings against Space allowance",
             async () =>
-              (await countSpaceMeetingsForDay(tx, actor.spaceId, now)) >= MEETING_DAILY_LIMIT ||
-              (await countSpaceMeetingsInPastDay(tx, actor.spaceId, now)) >= MEETING_DAILY_LIMIT,
+              scheduledFor
+                ? (await countSpaceMeetingsForDay(tx, actor.spaceId, scheduledFor)) >=
+                  MEETING_DAILY_LIMIT
+                : (await countSpaceMeetingsForDay(tx, actor.spaceId, now)) >= MEETING_DAILY_LIMIT ||
+                  (await countSpaceMeetingsInPastDay(tx, actor.spaceId, now)) >=
+                    MEETING_DAILY_LIMIT,
           );
           if (atLimit) {
             throw new ClientError(
@@ -158,7 +197,9 @@ export class MeetingService {
             );
           }
           const id = randomUUID();
-          const expiresAt = new Date(Date.now() + MEETING_SESSION_DURATION);
+          const expiresAt = new Date(
+            (scheduledFor?.getTime() ?? Date.now()) + MEETING_SESSION_DURATION,
+          );
           await tx.meetingSession.create({
             data: {
               id,
@@ -172,6 +213,7 @@ export class MeetingService {
               status: "joining",
               activeKey,
               expiresAt,
+              scheduledFor: scheduledFor ?? null,
             },
           });
           await jobs.enqueueIn(tx, workJob(id, "join", new Date(Date.now() + BACKUP_AFTER)));
@@ -194,9 +236,20 @@ export class MeetingService {
     });
     await this.notify(actor.spaceId);
     await this.attempt(sessionId, "join");
+    const latest = await prisma.meetingSession.findUnique({
+      where: { id: sessionId },
+      select: { status: true, scheduledFor: true, error: true },
+    });
+    return {
+      id: sessionId,
+      platform: meeting.platform,
+      status: MeetingStatusSchema.parse(latest?.status ?? "joining"),
+      scheduledFor: latest?.scheduledFor ?? scheduledFor ?? null,
+      error: latest?.error ?? undefined,
+    };
   }
 
-  async leave(actor: Actor, sessionId: string) {
+  async leave(actor: Pick<Actor, "spaceId" | "userId">, sessionId: string) {
     const row = await this.session(actor, sessionId);
     if (row.closedAt || hasLeftMeeting(row.status)) return;
     if (row.provider !== this.providerId) {
@@ -331,7 +384,7 @@ export class MeetingService {
             userId: owner.userId,
             provider: this.providerId,
             closedAt: null,
-            status: { in: ["joining", "waiting", "joined", "leaving"] },
+            status: { in: ["scheduled", "joining", "waiting", "joined", "leaving"] },
           },
           data: { status: "leaving" },
           select: { id: true },
@@ -481,6 +534,7 @@ export class MeetingService {
       platform: MeetingPlatformSchema.parse(row.platform),
       botName: meetingBotName(bot.name),
       expiresAt: row.expiresAt,
+      ...(row.scheduledFor ? { joinAt: row.scheduledFor } : {}),
     };
     const { count } = await prisma.meetingSession.updateMany({
       // The per-session lease owns dispatch. Save when the create was sent so recovery knows
@@ -681,11 +735,18 @@ export class MeetingService {
         }
         if (
           (!row.externalId &&
-            (!event.status || event.status === "joining" || event.status === "waiting")) ||
+            (!event.status ||
+              event.status === "scheduled" ||
+              event.status === "joining" ||
+              event.status === "waiting")) ||
           (!row.closedAt && event.status === "processing" && !event.recordingId)
         ) {
+          const base =
+            event.status === "scheduled" && row.scheduledFor
+              ? Math.max(Date.now(), row.scheduledFor.getTime())
+              : Date.now();
           const wait = event.status === "processing" ? 2 * MINUTE : 4 * MINUTE;
-          await jobs.enqueueIn(tx, workJob(id, "reconcile", new Date(Date.now() + wait)));
+          await jobs.enqueueIn(tx, workJob(id, "reconcile", new Date(base + wait)));
         }
         if (!row.externalId && !row.closedAt) {
           const expiry = workJob(id, "expire", row.expiresAt);
@@ -721,7 +782,7 @@ export class MeetingService {
     );
   }
 
-  private async bot(actor: Actor, botId: string) {
+  private async bot(actor: Pick<Actor, "spaceId" | "userId">, botId: string) {
     const bot = await this.deps.prisma.bot.findFirst({
       where: { id: botId, spaceId: actor.spaceId, archivedAt: null },
       select: { id: true, name: true },
@@ -730,7 +791,11 @@ export class MeetingService {
     return bot;
   }
 
-  private async session(actor: Actor, id: string, includeTranscript = false) {
+  private async session(
+    actor: Pick<Actor, "spaceId" | "userId">,
+    id: string,
+    includeTranscript = false,
+  ) {
     const row = await this.deps.prisma.meetingSession.findFirst({
       where: { id, spaceId: actor.spaceId, userId: actor.userId },
       omit: { transcript: !includeTranscript, attendees: !includeTranscript },

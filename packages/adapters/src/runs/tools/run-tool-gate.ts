@@ -52,6 +52,7 @@ import {
 import { pagePaymentPrecheck, paysWithWallet } from "../../billing/spending-gate.js";
 import { resumeDeviceInvocation } from "../../devices/execution/device-invocations.js";
 import { PHONE_APP_USAGE_TOOL } from "../../devices/tools/phone-app-usage.tool-definition.js";
+import { MEETING_BOT_WRITE_TOOL_NAMES } from "../../meetings/meeting-tools.tool-definition.js";
 import { reportBotMessageWait } from "../../messaging/bot-messages.js";
 import { findConnectedModelCredential } from "../../models/model-selection.js";
 import { paidRequestEffect } from "../../payments/paid-request.js";
@@ -453,7 +454,9 @@ export async function gateToolCall(
         steerable:
           mode === "never" &&
           (outsideScreenshot ||
-            ((name === "respond_agent_connection" || name === "place_call") &&
+            ((name === "respond_agent_connection" ||
+              name === "place_call" ||
+              MEETING_BOT_WRITE_TOOL_NAMES.has(name)) &&
               (!ctx.source.ownerStartedRun || (await isRunTainted(ctx))))),
         consequential: requiresApprovalByDefault,
         reviewOnly,

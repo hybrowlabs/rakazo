@@ -594,4 +594,28 @@ describe("Attendee API lifecycle, transcript, attendance, and deletion", () => {
       retryAfterMs: 30_000,
     });
   });
+
+  it("includes join_at in bot config and maps scheduled state to scheduled status", () => {
+    const joinAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    const expiresAt = new Date(joinAt.getTime() + 90 * 60 * 1000);
+    const config = buildAttendeeBotConfig({ ...input, joinAt, expiresAt });
+    expect(config.join_at).toBe(joinAt.toISOString());
+    expect(config.automatic_leave_settings.max_uptime_seconds).toBe(90 * 60);
+
+    const provider = createProvider();
+    const signed = signedAttendeeEvent({
+      bot_id: ATTENDEE_BOT_ID,
+      bot_metadata: { meetingSessionId: input.sessionId },
+      trigger: "bot.state_change",
+      data: {
+        new_state: "scheduled",
+        old_state: "ready",
+        created_at: new Date().toISOString(),
+        event_type: "scheduled",
+        event_sub_type: null,
+      },
+    });
+    const observation = provider.verifyWebhook(signed.raw, signed.headers);
+    expect(observation).toMatchObject({ externalId: ATTENDEE_BOT_ID, status: "scheduled" });
+  });
 });

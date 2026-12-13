@@ -33,6 +33,8 @@ import {
   phoneAppUsageArgs,
 } from "../../devices/tools/phone-app-usage.tool-definition.js";
 import { sanitizeConnectorError } from "../../integrations/connector-safety.js";
+import { prepareMeetingTool } from "../../meetings/meeting-tools.js";
+import { MEETING_BOT_WRITE_TOOL_NAMES } from "../../meetings/meeting-tools.tool-definition.js";
 import { paidRequestEffect, restorePaidRequest } from "../../payments/paid-request.js";
 import type { PurchaseApproval, UncheckedPress } from "../../payments/purchase-gate.js";
 import {
@@ -623,6 +625,11 @@ export async function prepareToolRequest(
     if ("error" in prepared) return prepared;
     ({ args, summary: request.fleetSummary } = prepared);
   }
+  if (MEETING_BOT_WRITE_TOOL_NAMES.has(name) && nextApprovedTool !== name) {
+    const prepared = await prepareMeetingTool(ctx, name, args);
+    if ("error" in prepared) return prepared;
+    ({ args, summary: request.fleetSummary } = prepared);
+  }
   if (name === "update_preferences") request.settingsChange = true;
   // The card shows the rule as it would be saved; an approved replay writes exactly that.
   if (name === SUGGEST_APPROVAL_RULE && nextApprovedTool !== name) {
@@ -788,6 +795,7 @@ export async function prepareToolRequest(
     name === "schedule_create" ||
     name === "schedule_update" ||
     name === "place_call" ||
+    MEETING_BOT_WRITE_TOOL_NAMES.has(name) ||
     isFleetApprovalTool(name)
   )
     request.effectRequest = args;

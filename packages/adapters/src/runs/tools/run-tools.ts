@@ -22,6 +22,7 @@ import {
   meetingTranscriptArgs,
   READ_MEETING_TRANSCRIPT,
 } from "../../meetings/meeting-chat.tool-definition.js";
+import { meetingBotToolHandlers } from "../../meetings/meeting-tools.js";
 import { teamChatTools } from "../../messaging/team-chat/team-chat-tools.js";
 import { BROADCAST_TEAM_CHAT_REPLY } from "../../messaging/team-chat/team-chat-tools.tool-definition.js";
 import { IMAGE_RETURNING_COMPUTER_TOOLS } from "../../models/model-vision.js";
@@ -107,6 +108,7 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
   ...Object.entries(collectionTools),
   ...Object.entries(messagingTools),
   ...Object.entries(teamChatTools),
+  ...Object.entries(meetingBotToolHandlers),
   ...Object.entries(phoneCallTools),
   ...Object.entries(secretTools),
   ...Object.entries(credentialProxyTools),
@@ -341,6 +343,13 @@ async function dispatchTool(
     !ctx.tools.offered.some((tool) => tool.name === name)
   ) {
     return refuse(refusal("phone_calls_unavailable", `${name} is not available in this run.`));
+  }
+  // Meeting bot tools belong to the owner's own chat; a run not offered them never joins/cancels.
+  if (
+    Object.hasOwn(meetingBotToolHandlers, name) &&
+    !ctx.tools.offered.some((tool) => tool.name === name)
+  ) {
+    return refuse(refusal("meetings_unavailable", `${name} is not available in this run.`));
   }
   if (COMPUTER_TOOL_NAMES.has(name) && ctx.computer?.available === false) {
     return refuse(refusal("computer_unavailable", computerUnavailableToolReason(name)));

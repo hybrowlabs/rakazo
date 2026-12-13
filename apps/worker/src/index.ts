@@ -227,6 +227,7 @@ async function main() {
     phoneCalls,
     pageRevisionRuntime: new PiAgentRuntime(),
     mediaGeneration,
+    meetings,
     meetingWork: meetingProvider && meetings.work.bind(meetings),
     meetingCalendarSync:
       meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),

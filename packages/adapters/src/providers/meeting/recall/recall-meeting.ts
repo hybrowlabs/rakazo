@@ -101,6 +101,7 @@ export function buildRecallBotConfig(input: MeetingJoinRequest) {
     meeting_url: input.meetingUrl,
     bot_name: input.botName.slice(0, 100),
     metadata: { meetingSessionId: input.sessionId },
+    ...(input.joinAt ? { join_at: input.joinAt.toISOString() } : {}),
     chat: {
       on_bot_join: {
         send_to: "everyone",
