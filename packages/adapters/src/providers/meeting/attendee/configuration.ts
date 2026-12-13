@@ -104,6 +104,10 @@ export async function configuredAttendeeMeeting(source: NodeJS.ProcessEnv) {
     source.MEETING_ATTENDEE_GOOGLE_MEET_USE_LOGIN,
     "MEETING_ATTENDEE_GOOGLE_MEET_USE_LOGIN",
   );
+  const enableVoiceAgent = parseOptionalBoolean(
+    source.MEETING_ATTENDEE_ENABLE_VOICE_AGENT,
+    "MEETING_ATTENDEE_ENABLE_VOICE_AGENT",
+  );
   const webhookUrl = parseOptionalWebhookUrl(source.MEETING_ATTENDEE_WEBHOOK_URL);
 
   const meeting = new AttendeeMeetingProvider({
@@ -113,6 +117,7 @@ export async function configuredAttendeeMeeting(source: NodeJS.ProcessEnv) {
     transcriptionProvider,
     transcriptionAuthToken,
     googleMeetUseLogin,
+    enableVoiceAgent,
     webhookUrl,
   });
 

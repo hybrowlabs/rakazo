@@ -128,8 +128,8 @@ describe("Attendee bot configuration", () => {
     });
   });
 
-  it("includes live voice disclosure and voice_agent_settings when mediaUrl is configured", () => {
-    const config = buildAttendeeBotConfig(
+  it("omits voice_agent_settings unless enableVoiceAgent is explicitly enabled", () => {
+    const disabled = buildAttendeeBotConfig(
       {
         ...input,
         platform: "microsoft_teams",
@@ -138,12 +138,24 @@ describe("Attendee bot configuration", () => {
       },
       { transcriptionProvider: "meeting_closed_captions" },
     );
-    expect(config.bot_chat_message.message).toContain("processes speech in real time");
-    expect(config.voice_agent_settings).toEqual({
+    expect(disabled).not.toHaveProperty("voice_agent_settings");
+    expect(disabled.bot_chat_message.message).not.toContain("processes speech in real time");
+    expect(disabled.transcription_settings).toEqual({ meeting_closed_captions: {} });
+    expect(disabled).not.toHaveProperty("google_meet_settings");
+
+    const enabled = buildAttendeeBotConfig(
+      {
+        ...input,
+        platform: "microsoft_teams",
+        mediaUrl: "https://rakazo.example.test/api/meetings/media#grant",
+        liveVoice: true,
+      },
+      { transcriptionProvider: "meeting_closed_captions", enableVoiceAgent: true },
+    );
+    expect(enabled.bot_chat_message.message).toContain("processes speech in real time");
+    expect(enabled.voice_agent_settings).toEqual({
       url: "https://rakazo.example.test/api/meetings/media#grant",
     });
-    expect(config.transcription_settings).toEqual({ meeting_closed_captions: {} });
-    expect(config).not.toHaveProperty("google_meet_settings");
   });
 });
 

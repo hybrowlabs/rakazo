@@ -118,6 +118,7 @@ export interface AttendeeBotOptions {
   transcriptionProvider?: AttendeeTranscriptionProvider;
   transcriptionAuthToken?: string;
   googleMeetUseLogin?: boolean;
+  enableVoiceAgent?: boolean;
   webhookUrl?: string;
 }
 
@@ -132,7 +133,8 @@ export function buildAttendeeBotConfig(
   input: MeetingJoinRequest,
   options: AttendeeBotOptions = {},
 ) {
-  const liveVoice = Boolean(input.mediaUrl && input.liveVoice);
+  const voiceAgentEnabled = Boolean(options.enableVoiceAgent && input.mediaUrl);
+  const liveVoice = Boolean(voiceAgentEnabled && input.liveVoice);
   const recordingNotice = "Rakazo is capturing audio to create a meeting transcript.";
   const liveNotice =
     " It also processes speech in real time with AI services and may reply aloud when addressed by name.";
@@ -172,7 +174,9 @@ export function buildAttendeeBotConfig(
     ...(input.platform === "google_meet"
       ? { google_meet_settings: { use_login: Boolean(options.googleMeetUseLogin) } }
       : {}),
-    ...(input.mediaUrl ? { voice_agent_settings: { url: input.mediaUrl } } : {}),
+    ...(voiceAgentEnabled && input.mediaUrl
+      ? { voice_agent_settings: { url: input.mediaUrl } }
+      : {}),
     ...(options.webhookUrl
       ? {
           webhooks: [
@@ -214,6 +218,7 @@ export class AttendeeMeetingProvider implements MeetingProvider {
         transcriptionProvider: this.config.transcriptionProvider,
         transcriptionAuthToken: this.config.transcriptionAuthToken,
         googleMeetUseLogin: this.config.googleMeetUseLogin,
+        enableVoiceAgent: this.config.enableVoiceAgent,
         webhookUrl: this.config.webhookUrl,
       }),
     );
