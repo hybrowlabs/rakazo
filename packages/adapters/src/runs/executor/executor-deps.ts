@@ -32,6 +32,7 @@ import type { BrowserEgressRouteIssuer } from "../../computers/browser-egress-ru
 import type { UserDeviceGateway } from "../../computers/host/user-device-protocol.js";
 import type { McpEventClient } from "../../mcp/events/event-client.js";
 import type { RemoteTransportDependencies } from "../../mcp/remote-mcp.js";
+import type { MeetingService } from "../../meetings/meeting-service.js";
 import type { MemoryProviderResolver } from "../../memory/memory-provider-factory.js";
 import type { MessagingDelivery } from "../../messaging/messaging-delivery.js";
 import type { PhoneCallService } from "../../phone-calls/phone-call-service.js";
@@ -86,6 +87,8 @@ export interface ExecutorDeps {
   phoneCallsEnabled?: boolean;
   /** Calls a bot places to phone numbers; absent where telephony is not configured. */
   phoneCalls?: PhoneCallService;
+  /** Meeting bot service (join/schedule/leave/list); absent where meetings are not configured. */
+  meetings?: MeetingService;
   /** The domain bot email addresses are on; absent when this server receives no email. */
   inboundEmailDomain?: string;
   /** Sends a bot's email from its own address; absent when this server sends no email. */

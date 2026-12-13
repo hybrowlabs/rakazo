@@ -556,6 +556,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       phoneCalls: phoneCalls.service,
       analytics,
       mediaGeneration,
+      meetings,
       meetingWork: meetingProvider && meetings.work.bind(meetings),
       meetingCalendarSync:
         meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),

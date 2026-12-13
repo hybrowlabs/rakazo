@@ -147,7 +147,8 @@ export function buildAttendeeBotConfig(
             ? { headers: { Authorization: `Bearer ${options.transcriptionAuthToken}` } }
             : {},
         };
-  const remainingSeconds = Math.round((input.expiresAt.getTime() - Date.now()) / 1000);
+  const uptimeStartMs = input.joinAt ? Math.max(Date.now(), input.joinAt.getTime()) : Date.now();
+  const remainingSeconds = Math.round((input.expiresAt.getTime() - uptimeStartMs) / 1000);
   const maxUptimeSeconds = Number.isFinite(remainingSeconds)
     ? Math.max(MIN_UPTIME_SECONDS, Math.min(MAX_UPTIME_SECONDS, remainingSeconds))
     : MAX_UPTIME_SECONDS;
@@ -157,6 +158,7 @@ export function buildAttendeeBotConfig(
     bot_name: input.botName.slice(0, 100),
     deduplication_key: input.sessionId,
     metadata: { meetingSessionId: input.sessionId },
+    ...(input.joinAt ? { join_at: input.joinAt.toISOString() } : {}),
     bot_chat_message: {
       to: "everyone",
       message: liveVoice ? recordingNotice + liveNotice : recordingNotice,
@@ -566,6 +568,7 @@ function webhookStatusFor(
   }
   switch (newState) {
     case "scheduled":
+      return { status: "scheduled" };
     case "staged":
     case "ready":
     case "joining":

@@ -60,6 +60,7 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
   "list_files",
   "user_computer_list",
   "list_fleet",
+  "list_meetings",
   "list_secrets",
   "message_user",
   "purchase_status",
@@ -107,6 +108,9 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
   "send_email",
   "create_space",
   "set_child_bot_model",
+  "join_meeting",
+  "schedule_meeting_bot",
+  "leave_meeting",
 ]);
 const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
   // Permanent: the owner sees the exact address before it is theirs for good.
@@ -328,6 +332,11 @@ const OWN_STATE_RESULT_TOOLS = new Set([
   "generate_secret",
   // Only confirms the call was placed; what the other side said comes from read_phone_call.
   "place_call",
+  // Only confirm or list the bot's own meeting sessions; recorded speech comes from read_meeting_transcript.
+  "join_meeting",
+  "schedule_meeting_bot",
+  "leave_meeting",
+  "list_meetings",
   "list_fleet",
   "list_secrets",
   "message_user",
