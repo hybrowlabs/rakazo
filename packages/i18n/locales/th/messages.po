@@ -648,6 +648,7 @@ msgstr "{name} กำลังทำงาน"
 
 #: apps/mobile/components/models/model-role-settings.tsx
 #: apps/web/src/pages/model-settings/ModelRoleSettings.tsx
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 msgid "{name} options"
 msgstr "ตัวเลือกของ {name}"
 
@@ -698,6 +699,11 @@ msgstr "{names} และอีก {more} รายการอาจหยุ�
 #: packages/i18n/src/model-disconnect.ts
 msgid "{names} may stop until you reconnect."
 msgstr "{names} อาจหยุดทำงานจนกว่าคุณจะเชื่อมต่อใหม่"
+
+#: apps/mobile/app/(settings)/messaging.tsx
+#: apps/web/src/pages/settings/MessagingSettingsPanel.tsx
+msgid "{owner}'s {peer}"
+msgstr ""
 
 #: apps/web/src/pages/settings/MessagingSettingsPanel.tsx
 msgid "{owner}'s {peer} wants to connect to {agent}"
@@ -3188,6 +3194,10 @@ msgstr "เปลี่ยนบอท"
 msgid "Change model"
 msgstr "เปลี่ยนโมเดล"
 
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Change model for {name}"
+msgstr ""
+
 #: apps/mobile/app/(settings)/_layout.tsx
 #: apps/mobile/app/(settings)/change-password.tsx
 #: apps/mobile/app/(settings)/profile.tsx
@@ -3891,6 +3901,10 @@ msgstr "คอมพิวเตอร์พร้อมใช้งานแล
 msgid "Computers are off on this server."
 msgstr "คอมพิวเตอร์ปิดใช้งานอยู่บนเซิร์ฟเวอร์นี้"
 
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Configured models"
+msgstr ""
+
 #: apps/web/src/pages/settings/SharedNotesSettings.tsx
 #: apps/web/src/pages/space/KnowledgeSection.tsx
 msgid "Confirm delete"
@@ -4490,6 +4504,10 @@ msgstr "เปลี่ยนบทบาทไม่สำเร็จ"
 msgid "Could not change the model"
 msgstr "เปลี่ยนโมเดลไม่สำเร็จ"
 
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Could not change the model. Try again."
+msgstr ""
+
 #: apps/mobile/components/settings/space-availability.tsx
 #: apps/web/src/components/integrations/space-availability.tsx
 msgid "Could not change where this is available"
@@ -4940,6 +4958,7 @@ msgstr "โหลดบอทไม่สำเร็จ"
 
 #: apps/mobile/app/index.tsx
 #: apps/mobile/lib/inbox/use-inbox.ts
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 msgid "Could not load bots"
 msgstr "โหลดบอทไม่สำเร็จ"
 
@@ -5127,6 +5146,10 @@ msgstr "โหลดตัวเลือกการเข้าสู่ระ
 #: apps/web/src/pages/space/KnowledgeSection.tsx
 msgid "Could not load skill"
 msgstr "โหลดสกิลไม่สำเร็จ"
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Could not load Spaces"
+msgstr ""
 
 #: apps/mobile/app/(settings)/bot-template.tsx
 #: apps/mobile/app/(settings)/bot-templates.tsx
@@ -6423,6 +6446,7 @@ msgstr "ปฏิเสธแล้ว"
 #: apps/mobile/components/integrations/tool-permissions.tsx
 #: apps/web/src/components/computers/ComputerProviderSettings.tsx
 #: apps/web/src/pages/model-settings/deployment-model-settings.tsx
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 #: apps/web/src/pages/model-settings/role-model-picker.tsx
 #: apps/web/src/pages/plugins/tool-permissions.tsx
 #: apps/web/src/pages/settings/VoiceSettingsOverlay.tsx
@@ -7782,6 +7806,22 @@ msgstr "ดอกไม้"
 #: apps/web/src/pages/shell/keyboard-shortcuts-dialog.tsx
 msgid "Focus message"
 msgstr "ไปที่ช่องข้อความ"
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Follow bot"
+msgstr ""
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Follow main model"
+msgstr ""
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Follows bot"
+msgstr ""
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Follows main model"
+msgstr ""
 
 #: apps/mobile/app/sign-in.tsx
 #: apps/web/src/pages/auth/Auth.tsx
@@ -9170,6 +9210,7 @@ msgstr "กำลังโหลดผู้ให้บริการเสี
 #: apps/web/src/pages/auth/JoinOrganization.tsx
 #: apps/web/src/pages/bot-templates/SharedBotsPanel.tsx
 #: apps/web/src/pages/integrations/IntegrationSetup.tsx
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 #: apps/web/src/pages/routines/RoutineRunHistory.tsx
 #: apps/web/src/pages/settings/OrganizationVaultSettings.tsx
@@ -10475,6 +10516,10 @@ msgstr "ยังไม่มีข้อความกับ {peerBotName}"
 #: apps/mobile/lib/search/search-sheet.ts
 msgid "No messages yet"
 msgstr "ยังไม่มีข้อความ"
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "No model"
+msgstr ""
 
 #: apps/web/src/pages/model-settings/ModelSettingsOverlay.tsx
 msgid "No model catalog is available."
@@ -12324,6 +12369,7 @@ msgstr "URI เปลี่ยนเส้นทาง"
 #: apps/mobile/app/board.tsx
 #: apps/web/src/App.tsx
 #: apps/web/src/components/ErrorBoundary.tsx
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 msgid "Refresh"
 msgstr "รีเฟรช"
 
@@ -13361,6 +13407,10 @@ msgstr "บันทึก {name} ไว้ในเครื่องแล้�
 msgid "Saved at"
 msgstr "บันทึกเมื่อ"
 
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Saved model"
+msgstr ""
+
 #: apps/mobile/app/artifact.tsx
 #: apps/mobile/components/media/image-artifact-viewer.tsx
 msgid "Saved to Photos"
@@ -13853,6 +13903,10 @@ msgstr "บันทึกเซสชันแล้ว"
 #: apps/web/src/components/billing/SpendingLimitSettings.tsx
 msgid "Set"
 msgstr "ตั้งค่า"
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Set by this Space"
+msgstr ""
 
 #: apps/mobile/lib/collections/crm-sheets.tsx
 msgid "Set date"
@@ -15329,11 +15383,17 @@ msgstr "พวกเขาจะได้ใช้ฟรี {weeks} สัปด
 #: apps/web/src/components/call/CallCard.tsx
 #: apps/web/src/pages/model-settings/model-settings-panel.tsx
 #: apps/web/src/pages/model-settings/ModelRoleSettings.tsx
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 #: apps/web/src/pages/routines/routine-editor/model-settings.tsx
 #: apps/web/src/pages/shell/bots/bot-settings-sections.tsx
 #: apps/web/src/pages/shell/composer/composer-model-picker.tsx
 msgid "Thinking"
 msgstr "การคิด"
+
+#. placeholder {0}: thinkingLevelLabel(displayedThinking)
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Thinking: {0}"
+msgstr ""
 
 #: apps/mobile/components/models/model-role-settings.tsx
 msgid "Thinking: {level}"
@@ -16732,6 +16792,11 @@ msgstr "ไม่ได้รับอนุญาตให้แชร์ข้
 #: apps/web/src/lib/calls/tts.ts
 msgid "Voice request timed out."
 msgstr "คำขอเสียงหมดเวลา"
+
+#: apps/mobile/components/cards/ComputerCard.tsx
+#: apps/web/src/components/computers/ComputerCard.tsx
+msgid "Waiting"
+msgstr ""
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/meeting-status.ts

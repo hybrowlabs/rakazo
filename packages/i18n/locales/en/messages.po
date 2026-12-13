@@ -654,6 +654,7 @@ msgstr "{name} is working"
 
 #: apps/mobile/components/models/model-role-settings.tsx
 #: apps/web/src/pages/model-settings/ModelRoleSettings.tsx
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 msgid "{name} options"
 msgstr "{name} options"
 
@@ -704,6 +705,11 @@ msgstr "{names} and {more} more may stop until you reconnect."
 #: packages/i18n/src/model-disconnect.ts
 msgid "{names} may stop until you reconnect."
 msgstr "{names} may stop until you reconnect."
+
+#: apps/mobile/app/(settings)/messaging.tsx
+#: apps/web/src/pages/settings/MessagingSettingsPanel.tsx
+msgid "{owner}'s {peer}"
+msgstr "{owner}'s {peer}"
 
 #: apps/web/src/pages/settings/MessagingSettingsPanel.tsx
 msgid "{owner}'s {peer} wants to connect to {agent}"
@@ -3194,6 +3200,10 @@ msgstr "Change bot"
 msgid "Change model"
 msgstr "Change model"
 
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Change model for {name}"
+msgstr "Change model for {name}"
+
 #: apps/mobile/app/(settings)/_layout.tsx
 #: apps/mobile/app/(settings)/change-password.tsx
 #: apps/mobile/app/(settings)/profile.tsx
@@ -3897,6 +3907,10 @@ msgstr "Computers are available. Reload or open a bot to continue."
 msgid "Computers are off on this server."
 msgstr "Computers are off on this server."
 
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Configured models"
+msgstr "Configured models"
+
 #: apps/web/src/pages/settings/SharedNotesSettings.tsx
 #: apps/web/src/pages/space/KnowledgeSection.tsx
 msgid "Confirm delete"
@@ -4496,6 +4510,10 @@ msgstr "Could not change role"
 msgid "Could not change the model"
 msgstr "Could not change the model"
 
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Could not change the model. Try again."
+msgstr "Could not change the model. Try again."
+
 #: apps/mobile/components/settings/space-availability.tsx
 #: apps/web/src/components/integrations/space-availability.tsx
 msgid "Could not change where this is available"
@@ -4946,6 +4964,7 @@ msgstr "Could not load bot"
 
 #: apps/mobile/app/index.tsx
 #: apps/mobile/lib/inbox/use-inbox.ts
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 msgid "Could not load bots"
 msgstr "Could not load bots"
 
@@ -5133,6 +5152,10 @@ msgstr "Could not load sign-in options"
 #: apps/web/src/pages/space/KnowledgeSection.tsx
 msgid "Could not load skill"
 msgstr "Could not load skill"
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Could not load Spaces"
+msgstr "Could not load Spaces"
 
 #: apps/mobile/app/(settings)/bot-template.tsx
 #: apps/mobile/app/(settings)/bot-templates.tsx
@@ -6429,6 +6452,7 @@ msgstr "Declined"
 #: apps/mobile/components/integrations/tool-permissions.tsx
 #: apps/web/src/components/computers/ComputerProviderSettings.tsx
 #: apps/web/src/pages/model-settings/deployment-model-settings.tsx
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 #: apps/web/src/pages/model-settings/role-model-picker.tsx
 #: apps/web/src/pages/plugins/tool-permissions.tsx
 #: apps/web/src/pages/settings/VoiceSettingsOverlay.tsx
@@ -7788,6 +7812,22 @@ msgstr "Flower"
 #: apps/web/src/pages/shell/keyboard-shortcuts-dialog.tsx
 msgid "Focus message"
 msgstr "Focus message"
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Follow bot"
+msgstr "Follow bot"
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Follow main model"
+msgstr "Follow main model"
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Follows bot"
+msgstr "Follows bot"
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Follows main model"
+msgstr "Follows main model"
 
 #: apps/mobile/app/sign-in.tsx
 #: apps/web/src/pages/auth/Auth.tsx
@@ -9176,6 +9216,7 @@ msgstr "Loading voice providers…"
 #: apps/web/src/pages/auth/JoinOrganization.tsx
 #: apps/web/src/pages/bot-templates/SharedBotsPanel.tsx
 #: apps/web/src/pages/integrations/IntegrationSetup.tsx
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 #: apps/web/src/pages/plugins/PluginSubmissionsPanel.tsx
 #: apps/web/src/pages/routines/RoutineRunHistory.tsx
 #: apps/web/src/pages/settings/OrganizationVaultSettings.tsx
@@ -10481,6 +10522,10 @@ msgstr "No messages with {peerBotName} yet."
 #: apps/mobile/lib/search/search-sheet.ts
 msgid "No messages yet"
 msgstr "No messages yet"
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "No model"
+msgstr "No model"
 
 #: apps/web/src/pages/model-settings/ModelSettingsOverlay.tsx
 msgid "No model catalog is available."
@@ -12330,6 +12375,7 @@ msgstr "Redirect URI"
 #: apps/mobile/app/board.tsx
 #: apps/web/src/App.tsx
 #: apps/web/src/components/ErrorBoundary.tsx
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 msgid "Refresh"
 msgstr "Refresh"
 
@@ -13367,6 +13413,10 @@ msgstr "Saved {name} locally"
 msgid "Saved at"
 msgstr "Saved at"
 
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Saved model"
+msgstr "Saved model"
+
 #: apps/mobile/app/artifact.tsx
 #: apps/mobile/components/media/image-artifact-viewer.tsx
 msgid "Saved to Photos"
@@ -13859,6 +13909,10 @@ msgstr "Session saved"
 #: apps/web/src/components/billing/SpendingLimitSettings.tsx
 msgid "Set"
 msgstr "Set"
+
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Set by this Space"
+msgstr "Set by this Space"
 
 #: apps/mobile/lib/collections/crm-sheets.tsx
 msgid "Set date"
@@ -15335,11 +15389,17 @@ msgstr "They get {weeks} weeks free."
 #: apps/web/src/components/call/CallCard.tsx
 #: apps/web/src/pages/model-settings/model-settings-panel.tsx
 #: apps/web/src/pages/model-settings/ModelRoleSettings.tsx
+#: apps/web/src/pages/model-settings/models-in-use.tsx
 #: apps/web/src/pages/routines/routine-editor/model-settings.tsx
 #: apps/web/src/pages/shell/bots/bot-settings-sections.tsx
 #: apps/web/src/pages/shell/composer/composer-model-picker.tsx
 msgid "Thinking"
 msgstr "Thinking"
+
+#. placeholder {0}: thinkingLevelLabel(displayedThinking)
+#: apps/web/src/pages/model-settings/models-in-use.tsx
+msgid "Thinking: {0}"
+msgstr "Thinking: {0}"
 
 #: apps/mobile/components/models/model-role-settings.tsx
 msgid "Thinking: {level}"
@@ -16738,6 +16798,11 @@ msgstr "Voice data sharing was not allowed."
 #: apps/web/src/lib/calls/tts.ts
 msgid "Voice request timed out."
 msgstr "Voice request timed out."
+
+#: apps/mobile/components/cards/ComputerCard.tsx
+#: apps/web/src/components/computers/ComputerCard.tsx
+msgid "Waiting"
+msgstr "Waiting"
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/meeting-status.ts
