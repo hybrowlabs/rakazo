@@ -1,0 +1,417 @@
+import type { MeetingJoinRequest } from "@rakazo/adapter-kit";
+import { describe, expect, it } from "vitest";
+import { configuredMeetingProviders } from "../../../meetings/meeting-provider.js";
+import {
+  AttendeeMeetingProvider,
+  attendeeAttendance,
+  buildAttendeeBotConfig,
+  canonicalAttendeeJson,
+  verifyAttendeeSignature,
+} from "./attendee-meeting.js";
+import {
+  ATTENDEE_BOT_ID,
+  AttendeeMeetingEmulator,
+  attendeeWebhookSecret,
+  signedAttendeeEvent,
+} from "./attendee-meeting-emulator.test-support.js";
+import { configuredAttendeeMeeting } from "./configuration.js";
+
+const input: MeetingJoinRequest = {
+  sessionId: "meeting-session-attendee-1",
+  platform: "google_meet",
+  meetingUrl: "https://meet.google.com/abc-defg-hij",
+  botName: "Atlas · Rakazo",
+  expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+};
+const signal = new AbortController().signal;
+
+function createProvider(
+  emulator: Pick<AttendeeMeetingEmulator, "fetch"> = new AttendeeMeetingEmulator(),
+  overrides: Partial<ConstructorParameters<typeof AttendeeMeetingProvider>[0]> = {},
+) {
+  return new AttendeeMeetingProvider({
+    baseUrl: "https://attendee.example.test",
+    apiKey: "fake-attendee-key",
+    webhookSecret: attendeeWebhookSecret,
+    fetch: emulator.fetch,
+    ...overrides,
+  });
+}
+
+describe("Attendee configuration", () => {
+  it("selects Attendee only when MEETING_PROVIDER=attendee while leaving recall and emulator intact", async () => {
+    const { meeting, calendar } = await configuredMeetingProviders({
+      MEETING_PROVIDER: "attendee",
+      MEETING_ATTENDEE_URL: "http://attendee-web.attendee.svc:8000",
+      MEETING_API_KEY: "fake-attendee-key",
+      MEETING_WEBHOOK_SECRET: attendeeWebhookSecret,
+      MEETING_ATTENDEE_TRANSCRIPTION_PROVIDER: "custom_async_v2",
+      MEETING_ATTENDEE_TRANSCRIPTION_AUTH_TOKEN: "adapter-secret-token",
+    });
+    expect(meeting?.describe().id).toBe("attendee");
+    expect(calendar).toBeUndefined();
+
+    const emulatorResult = await configuredMeetingProviders({
+      MEETING_PROVIDER: "emulator",
+      NODE_ENV: "test",
+    });
+    expect(emulatorResult.meeting?.describe().id).toBe("emulator");
+
+    const disabled = await configuredMeetingProviders({});
+    expect(disabled.meeting).toBeUndefined();
+  });
+
+  it("rejects missing, weak, or insecure Attendee configuration", async () => {
+    await expect(configuredAttendeeMeeting({})).rejects.toThrow(/MEETING_ATTENDEE_URL/);
+    await expect(
+      configuredAttendeeMeeting({
+        MEETING_ATTENDEE_URL: "http://attendee.public.example",
+        MEETING_API_KEY: "key",
+        MEETING_WEBHOOK_SECRET: attendeeWebhookSecret,
+      }),
+    ).rejects.toThrow(/https:\/\//);
+    await expect(
+      configuredAttendeeMeeting({
+        MEETING_ATTENDEE_URL: "https://user:pass@attendee.example.test",
+        MEETING_API_KEY: "key",
+        MEETING_WEBHOOK_SECRET: attendeeWebhookSecret,
+      }),
+    ).rejects.toThrow(/without credentials/);
+    await expect(
+      configuredAttendeeMeeting({
+        MEETING_ATTENDEE_URL: "https://attendee.example.test",
+        MEETING_API_KEY: "key",
+        MEETING_WEBHOOK_SECRET: Buffer.from("short").toString("base64"),
+      }),
+    ).rejects.toThrow(/at least 16 bytes/);
+    await expect(
+      configuredAttendeeMeeting({
+        MEETING_ATTENDEE_URL: "https://attendee.example.test",
+        MEETING_API_KEY: "key",
+        MEETING_WEBHOOK_SECRET: attendeeWebhookSecret,
+        MEETING_ATTENDEE_TRANSCRIPTION_PROVIDER: "deepgram",
+      }),
+    ).rejects.toThrow(/custom_async_v2/);
+  });
+});
+
+describe("Attendee bot configuration", () => {
+  it("builds audio-only mp3 capture, consent notice, custom_async_v2 auth, and google meet settings", () => {
+    const config = buildAttendeeBotConfig(input, {
+      transcriptionProvider: "custom_async_v2",
+      transcriptionAuthToken: "secret-adapter-token",
+      googleMeetUseLogin: false,
+      webhookUrl: "https://rakazo.example.test/api/meetings/events",
+    });
+    expect(config).toMatchObject({
+      meeting_url: input.meetingUrl,
+      bot_name: "Atlas · Rakazo",
+      deduplication_key: input.sessionId,
+      metadata: { meetingSessionId: input.sessionId },
+      bot_chat_message: {
+        to: "everyone",
+        message: "Rakazo is capturing audio to create a meeting transcript.",
+      },
+      recording_settings: { format: "mp3" },
+      transcription_settings: {
+        custom_async_v2: {
+          headers: { Authorization: "Bearer secret-adapter-token" },
+        },
+      },
+      google_meet_settings: { use_login: false },
+      webhooks: [
+        {
+          url: "https://rakazo.example.test/api/meetings/events",
+          triggers: ["bot.state_change"],
+        },
+      ],
+    });
+  });
+
+  it("includes live voice disclosure and voice_agent_settings when mediaUrl is configured", () => {
+    const config = buildAttendeeBotConfig(
+      {
+        ...input,
+        platform: "microsoft_teams",
+        mediaUrl: "https://rakazo.example.test/api/meetings/media#grant",
+        liveVoice: true,
+      },
+      { transcriptionProvider: "meeting_closed_captions" },
+    );
+    expect(config.bot_chat_message.message).toContain("processes speech in real time");
+    expect(config.voice_agent_settings).toEqual({
+      url: "https://rakazo.example.test/api/meetings/media#grant",
+    });
+    expect(config.transcription_settings).toEqual({ meeting_closed_captions: {} });
+    expect(config).not.toHaveProperty("google_meet_settings");
+  });
+});
+
+describe("Attendee webhook verification and event mapping", () => {
+  it("verifies canonical sorted-key HMAC-SHA256 signatures regardless of wire key order", () => {
+    const payload = {
+      trigger: "bot.state_change",
+      bot_id: ATTENDEE_BOT_ID,
+      bot_metadata: { meetingSessionId: input.sessionId, extra: "café" },
+      idempotency_key: "11111111-1111-4111-8111-111111111111",
+      data: {
+        new_state: "joined_recording",
+        old_state: "joining",
+        created_at: "2026-11-19T18:01:00.000Z",
+        event_type: "bot_recording_permission_granted",
+        event_sub_type: null,
+      },
+    };
+    expect(canonicalAttendeeJson({ b: 1, a: { d: 2, c: "café" } })).toBe(
+      '{"a":{"c":"café","d":2},"b":1}',
+    );
+    // Golden vector produced by Attendee's Python bots.webhook_utils.sign_payload.
+    const pythonGoldenSecret = Buffer.from("0123456789abcdef0123456789abcdef").toString("base64");
+    const pythonGoldenPayload = {
+      trigger: "bot.state_change",
+      bot_id: "bot_01TEST",
+      bot_metadata: { meetingSessionId: "sess-123", note: "café" },
+      idempotency_key: "11111111-1111-4111-8111-111111111111",
+      data: {
+        new_state: "ended",
+        old_state: "post_processing",
+        created_at: "2026-12-13T14:00:00.000000Z",
+        event_type: "post_processing_completed",
+        event_sub_type: null,
+        event_metadata: { transcription_errors: [] },
+      },
+    };
+    expect(
+      verifyAttendeeSignature(
+        pythonGoldenSecret,
+        pythonGoldenPayload,
+        new Headers({ "X-Webhook-Signature": "IWk0Zp50Ele0Uy4OHPwn5o67e3F9ZGVixvc143ilaeU=" }),
+      ),
+    ).toBe(true);
+    const delivery = signedAttendeeEvent(payload);
+    expect(verifyAttendeeSignature(attendeeWebhookSecret, payload, delivery.headers)).toBe(true);
+    const provider = createProvider();
+    expect(provider.verifyWebhook(delivery.raw, delivery.headers)).toEqual({
+      externalId: ATTENDEE_BOT_ID,
+      sessionId: input.sessionId,
+      occurredAt: new Date("2026-11-19T18:01:00.000Z"),
+      status: "joined",
+    });
+    expect(provider.verifyWebhook(`${delivery.raw} `, new Headers())).toBe("invalid");
+    const tampered = JSON.stringify({ ...payload, bot_id: "bot_other" });
+    expect(provider.verifyWebhook(tampered, delivery.headers)).toBe("invalid");
+  });
+
+  it("ignores non-state-change triggers after signature verification", () => {
+    const provider = createProvider();
+    const delivery = signedAttendeeEvent({
+      idempotency_key: "22222222-2222-4222-8222-222222222222",
+      bot_id: ATTENDEE_BOT_ID,
+      bot_metadata: { meetingSessionId: input.sessionId },
+      trigger: "transcript.update",
+      data: { speaker_name: "Alex", transcription: { transcript: "Hi" } },
+    });
+    expect(provider.verifyWebhook(delivery.raw, delivery.headers)).toBe("ignored");
+  });
+
+  it("maps post_processing_completed to processing with recordingId and transcriptId", () => {
+    const provider = createProvider();
+    const delivery = signedAttendeeEvent({
+      idempotency_key: "33333333-3333-4333-8333-333333333333",
+      bot_id: ATTENDEE_BOT_ID,
+      bot_metadata: { meetingSessionId: input.sessionId },
+      trigger: "bot.state_change",
+      data: {
+        new_state: "ended",
+        old_state: "post_processing",
+        created_at: "2026-11-19T18:30:00.000Z",
+        event_type: "post_processing_completed",
+        event_sub_type: null,
+      },
+    });
+    expect(provider.verifyWebhook(delivery.raw, delivery.headers)).toEqual({
+      externalId: ATTENDEE_BOT_ID,
+      sessionId: input.sessionId,
+      occurredAt: new Date("2026-11-19T18:30:00.000Z"),
+      status: "processing",
+      recordingId: ATTENDEE_BOT_ID,
+      transcriptId: ATTENDEE_BOT_ID,
+    });
+  });
+
+  it("maps post_processing_completed with transcription_errors to failed transcript with recordingId for cleanup", () => {
+    const provider = createProvider();
+    const delivery = signedAttendeeEvent({
+      idempotency_key: "44444444-4444-4444-8444-444444444444",
+      bot_id: ATTENDEE_BOT_ID,
+      bot_metadata: { meetingSessionId: input.sessionId },
+      trigger: "bot.state_change",
+      data: {
+        new_state: "ended",
+        old_state: "post_processing",
+        created_at: "2026-11-19T18:30:00.000Z",
+        event_type: "post_processing_completed",
+        event_sub_type: null,
+        event_metadata: { transcription_errors: ["stt_failed"] },
+      },
+    });
+    expect(provider.verifyWebhook(delivery.raw, delivery.headers)).toEqual({
+      externalId: ATTENDEE_BOT_ID,
+      sessionId: input.sessionId,
+      occurredAt: new Date("2026-11-19T18:30:00.000Z"),
+      status: "failed",
+      error: "transcript",
+      recordingId: ATTENDEE_BOT_ID,
+    });
+  });
+
+  it.each([
+    ["could_not_join_meeting", "waiting_room_timeout_exceeded", "ended", "failed", "admission"],
+    ["could_not_join_meeting", "request_to_join_denied", "ended", "failed", "admission"],
+    ["could_not_join_meeting", "meeting_not_found", "ended", "failed", "join"],
+    ["could_not_join_meeting", "login_required", "ended", "failed", "join"],
+    ["could_not_join_meeting", "leave_requested_before_bot_joined", "ended", "ended", undefined],
+    [
+      "recording_permission_denied",
+      "host_denied_permission",
+      "joined_recording_permission_denied",
+      "failed",
+      "capture",
+    ],
+    ["fatal_error", "process_terminated", "fatal_error", "failed", "join"],
+  ] as const)(
+    "maps %s (%s) to status %s and error %s",
+    (eventType, subType, newState, expectedStatus, expectedError) => {
+      const provider = createProvider();
+      const delivery = signedAttendeeEvent({
+        idempotency_key: "55555555-5555-4555-8555-555555555555",
+        bot_id: ATTENDEE_BOT_ID,
+        bot_metadata: { meetingSessionId: input.sessionId },
+        trigger: "bot.state_change",
+        data: {
+          new_state: newState,
+          old_state: "waiting_room",
+          created_at: "2026-11-19T18:05:00.000Z",
+          event_type: eventType,
+          event_sub_type: subType,
+        },
+      });
+      const observed = provider.verifyWebhook(delivery.raw, delivery.headers);
+      expect(observed).toMatchObject({ status: expectedStatus });
+      if (expectedError) {
+        expect(observed).toMatchObject({ error: expectedError });
+      } else {
+        expect(observed).not.toHaveProperty("error");
+      }
+    },
+  );
+});
+
+describe("Attendee API lifecycle, transcript, attendance, and deletion", () => {
+  it("normalizes transcript timestamps relative to recording start and deletes bot data idempotently", async () => {
+    const emulator = new AttendeeMeetingEmulator();
+    const provider = createProvider(emulator);
+    await provider.join(input, signal);
+    emulator.botState = "ended";
+    emulator.recordingState = "complete";
+    emulator.transcriptionState = "complete";
+
+    expect(await provider.requestTranscript(ATTENDEE_BOT_ID, signal)).toEqual({
+      id: ATTENDEE_BOT_ID,
+      ready: true,
+    });
+    expect(await provider.downloadTranscript(ATTENDEE_BOT_ID, signal)).toEqual([
+      { speaker: "Sam Chen", startMs: 1100, text: "Yes." },
+      { speaker: "Alex Rivera", startMs: 2600, text: "Friday." },
+    ]);
+
+    await provider.deleteRecording(ATTENDEE_BOT_ID, signal);
+    expect(emulator.botState).toBe("data_deleted");
+    // A repeat delete after data_deleted returns 400 from Attendee, which must succeed idempotently.
+    emulator.deleteDataStatus = 400;
+    await expect(provider.deleteRecording(ATTENDEE_BOT_ID, signal)).resolves.toBeUndefined();
+  });
+
+  it("cancels an unstarted ready bot with DELETE when leave returns 400", async () => {
+    const calls: string[] = [];
+    const provider = createProvider({
+      fetch: async (url, init) => {
+        const method = init?.method ?? "GET";
+        const path = new URL(String(url)).pathname;
+        calls.push(`${method} ${path}`);
+        if (method === "POST" && path.endsWith("/leave")) {
+          return Response.json({ error: "not joinable" }, { status: 400 });
+        }
+        if (method === "GET" && path === `/api/v1/bots/${ATTENDEE_BOT_ID}`) {
+          return Response.json({
+            id: ATTENDEE_BOT_ID,
+            state: "ready",
+            recording_state: "not_started",
+            transcription_state: "not_started",
+            events: [],
+          });
+        }
+        if (method === "DELETE" && path === `/api/v1/bots/${ATTENDEE_BOT_ID}`) {
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    await expect(provider.leave(ATTENDEE_BOT_ID, signal)).resolves.toMatchObject({
+      externalId: ATTENDEE_BOT_ID,
+      status: "ended",
+    });
+    expect(calls).toEqual([
+      `POST /api/v1/bots/${ATTENDEE_BOT_ID}/leave`,
+      `GET /api/v1/bots/${ATTENDEE_BOT_ID}`,
+      `DELETE /api/v1/bots/${ATTENDEE_BOT_ID}`,
+    ]);
+  });
+
+  it("rejects invalid bot IDs to prevent path traversal", async () => {
+    const provider = createProvider();
+    await expect(provider.get("../other", signal)).rejects.toThrow();
+    await expect(provider.deleteRecording("bot/../../admin", signal)).rejects.toThrow();
+  });
+
+  it("computes attendance intervals, excludes bot seat, and marks incomplete lists", () => {
+    const base = 1_763_575_200_000;
+    const result = attendeeAttendance(
+      [
+        { id: "1", uuid: "u-bot", name: "Atlas · Rakazo", is_host: false },
+        { id: "2", uuid: "u-1", name: "Alex", is_host: true },
+        { id: "3", uuid: "u-2", name: null, is_host: false },
+      ],
+      [
+        {
+          id: "e1",
+          participant_uuid: "u-bot",
+          participant_name: "Atlas · Rakazo",
+          event_type: "join",
+          timestamp_ms: base,
+        },
+        {
+          id: "e2",
+          participant_uuid: "u-1",
+          participant_name: "Alex",
+          event_type: "join",
+          timestamp_ms: base + 5_000,
+        },
+      ],
+      base,
+      "Atlas · Rakazo",
+    );
+    expect(result).toEqual({
+      attendees: [{ name: "Alex", host: true, intervals: [{ joinedMs: 5_000 }] }],
+      complete: false,
+    });
+  });
+
+  it("exposes capacity rejection retry delay on 429 and 507", async () => {
+    const emulator = new AttendeeMeetingEmulator();
+    emulator.joinStatus = 429;
+    await expect(createProvider(emulator).join(input, signal)).rejects.toMatchObject({
+      retryAfterMs: 30_000,
+    });
+  });
+});

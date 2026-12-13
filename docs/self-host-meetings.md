@@ -10,12 +10,36 @@ Set the same meeting-provider configuration on the API and worker.
 
 | Setting                     | Value                                                                            |
 | --------------------------- | -------------------------------------------------------------------------------- |
-| `MEETING_PROVIDER`          | Use `recall` for Recall.ai. Leave empty to disable new joins.                    |
-| `MEETING_API_KEY`           | API credential from the provider workspace.                                      |
-| `MEETING_REGION`            | Workspace's region.                                                              |
-| `MEETING_WEBHOOK_SECRET`    | Signing secret for the workspace's status webhooks.                              |
-| `MEETING_WEBHOOK_SIGNATURE` | `webhook` by default. Set `svix` for older workspaces that use endpoint secrets. |
+| `MEETING_PROVIDER`          | Use `recall` for Recall.ai or `attendee` for self-hosted Attendee. Leave empty to disable new joins. |
+| `MEETING_API_KEY`           | API credential from the provider workspace or Attendee project.                  |
+| `MEETING_REGION`            | Recall.ai workspace's region (`recall` only).                                    |
+| `MEETING_WEBHOOK_SECRET`    | Signing secret for status webhooks (`whsec_...` for Recall, base64 secret for Attendee). |
+| `MEETING_WEBHOOK_SIGNATURE` | `webhook` by default (`recall` only). Set `svix` for older Recall workspaces.    |
 | `MEETING_SPACE_IDS`         | Use `*` for every Space or list Space IDs. Leave empty for no access.            |
+
+### Self-hosted Attendee provider (`MEETING_PROVIDER=attendee`)
+
+[Attendee](https://github.com/attendee-labs/attendee) (Elastic License 2.0 — permitted for internal self-hosting; offering Attendee as a hosted service to third parties is restricted by ELv2) lets you run meeting bots on your own Kubernetes/Docker infrastructure without Recall.ai.
+
+Set these additional variables on both the API and worker when `MEETING_PROVIDER=attendee`:
+
+| Setting                                    | Value                                                                                              |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `MEETING_ATTENDEE_URL`                     | Base URL of your Attendee instance (must be `https://`, or `http://` for private/cluster hosts).   |
+| `MEETING_ATTENDEE_TRANSCRIPTION_PROVIDER`  | `custom_async_v2` (default, uses Attendee's `CUSTOM_ASYNC_TRANSCRIPTION_URL`) or `meeting_closed_captions`. |
+| `MEETING_ATTENDEE_TRANSCRIPTION_AUTH_TOKEN`| Optional Bearer token sent to your `custom_async_v2` transcription adapter.                        |
+| `MEETING_ATTENDEE_GOOGLE_MEET_USE_LOGIN`   | `false` by default (guest join). Set `true` only if Google Meet bot logins are configured in Attendee. |
+| `MEETING_ATTENDEE_WEBHOOK_URL`             | Optional bot-level webhook URL pointing to `/api/meetings/events`. Omit to use Attendee's project-level webhook. |
+
+Configure Attendee's project-level (or bot-level) webhook to deliver `bot.state_change` events to `/api/meetings/events` on your API origin. Rakazo verifies the `X-Webhook-Signature` canonical-JSON HMAC-SHA256 header using `MEETING_WEBHOOK_SECRET`, configures audio-only (`mp3`) capture with a participant consent notice in chat, imports speaker-labeled transcripts and participant attendance on `post_processing_completed`, and calls `POST /api/v1/bots/{id}/delete_data` after import or transcript deletion.
+
+Platform and feature notes for Attendee:
+
+- **Google Meet**: Joins as a guest when `MEETING_ATTENDEE_GOOGLE_MEET_USE_LOGIN=false` (host must admit the bot from the waiting room), or signed-in when Attendee Google Meet bot login credentials are configured.
+- **Zoom**: Requires a Zoom Marketplace General App with Meeting SDK credentials configured in Attendee.
+- **Microsoft Teams**: Supports guest join when allowed by the meeting tenant, or signed-in join via Attendee Teams credentials; speaker diarization uses speaker events over the mixed Teams Web audio stream.
+- **Branded camera and live voice**: When `MEETING_PUBLIC_ORIGIN` and `MEETING_SIGNING_KEY` are configured, Rakazo passes the signed media URL in Attendee's `voice_agent_settings.url`. Attendee does not provide Recall's separate bot-output speaker ID for post-meeting transcript attribution.
+- **Calendar auto-join**: Not yet implemented for Attendee; manual joins, status updates, leave, transcript import, Space Artifacts, and deletion work without calendar credentials.
 
 Separate Space IDs with commas. App-wide access includes Spaces created after deployment.
 

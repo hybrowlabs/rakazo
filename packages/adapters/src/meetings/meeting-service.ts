@@ -587,6 +587,7 @@ export class MeetingService {
         : await provider.requestTranscript(row.recordingId, signal);
     if (!artifact.ready) {
       if (deadline) {
+        await bestEffort("cleanup timed out meeting recording", this.cleanupRecording(row, signal));
         await this.finish(row, "failed", errors.transcript);
         return;
       }
@@ -791,6 +792,12 @@ function nextObservation(
   } else if (event.status === "failed") {
     if (event.error === "join" || event.error === "admission") closedAt ??= event.occurredAt;
     else if (!closedAt) actions.push("leave");
+    if (
+      (event.error === "transcript" || event.error === "capture") &&
+      (event.recordingId ?? row.recordingId)
+    ) {
+      actions.push("cleanup");
+    }
   } else {
     if (row.status === "failed" && !row.externalId && row.requestedAt) {
       return { data: { closedAt: null }, actions: ["leave"] };
