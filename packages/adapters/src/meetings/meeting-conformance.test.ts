@@ -1,6 +1,12 @@
 import type { MeetingJoinRequest, MeetingProvider } from "@rakazo/adapter-kit";
 import { serializeError } from "@rakazo/logging";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AttendeeMeetingProvider } from "../providers/meeting/attendee/attendee-meeting.js";
+import {
+  ATTENDEE_BOT_ID,
+  AttendeeMeetingEmulator,
+  attendeeWebhookSecret,
+} from "../providers/meeting/attendee/attendee-meeting-emulator.test-support.js";
 import { MeetingEmulator } from "../providers/meeting/emulator/meeting-emulator.js";
 import { RecallMeetingProvider } from "../providers/meeting/recall/recall-meeting.js";
 import {
@@ -45,10 +51,21 @@ it("enables all Spaces only when the operator explicitly asks for them", () => {
   );
 });
 
-describe.each<{ name: string; create(): MeetingProvider }>([
-  { name: "meeting emulator", create: () => new MeetingEmulator() },
-  { name: "Recall HTTP adapter", create: () => real() },
-])("$name conformance", ({ create }) => {
+describe.each<{ name: string; recordingId: string; create(): MeetingProvider }>([
+  { name: "meeting emulator", recordingId: RECORDING_ID, create: () => new MeetingEmulator() },
+  { name: "Recall HTTP adapter", recordingId: RECORDING_ID, create: () => real() },
+  {
+    name: "Attendee HTTP adapter",
+    recordingId: ATTENDEE_BOT_ID,
+    create: () =>
+      new AttendeeMeetingProvider({
+        baseUrl: "https://attendee.example.test",
+        apiKey: "fake-attendee-key",
+        webhookSecret: attendeeWebhookSecret,
+        fetch: new AttendeeMeetingEmulator().fetch,
+      }),
+  },
+])("$name conformance", ({ create, recordingId }) => {
   it("dispatches, correlates, and removes a meet session", async () => {
     const provider = create();
     expect(provider.describe().capabilities.platforms).toContain(input.platform);
@@ -63,7 +80,7 @@ describe.each<{ name: string; create(): MeetingProvider }>([
   it("names who attended, someone who never spoke included, and leaves out the bot", async () => {
     const provider = create();
     expect(provider.describe().capabilities.attendees).toBe(true);
-    const { attendees, complete } = (await provider.downloadAttendees!(RECORDING_ID, signal, {
+    const { attendees, complete } = (await provider.downloadAttendees!(recordingId, signal, {
       selfName: input.botName,
     }))!;
     expect(complete).toBe(true);

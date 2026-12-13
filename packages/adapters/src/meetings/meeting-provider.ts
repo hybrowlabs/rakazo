@@ -15,6 +15,12 @@ export async function configuredMeetingProviders(source = process.env): Promise<
     ]);
     return { meeting: new MeetingEmulator(), calendar: new RecallCalendarEmulator().provider };
   }
+  if (provider === "attendee") {
+    const { configuredAttendeeMeeting } = await import(
+      "../providers/meeting/attendee/configuration.js"
+    );
+    return configuredAttendeeMeeting(source);
+  }
   if (provider !== "recall") throw new Error("Unknown meeting provider");
   const { configuredRecallMeeting } = await import("../providers/meeting/recall/configuration.js");
   return configuredRecallMeeting(source);

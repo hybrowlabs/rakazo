@@ -416,7 +416,9 @@ export class MeetingService {
                   current?.status === "ended" ||
                   current?.status === "processing" ||
                   (current?.status === "failed" &&
-                    (current.error === "join" || current.error === "admission"));
+                    (current.error === "join" ||
+                      current.error === "admission" ||
+                      current.error === "transcript"));
                 if (current && !alreadyLeft) {
                   await provider.leave(retired.externalId, signal);
                 }
@@ -587,6 +589,7 @@ export class MeetingService {
         : await provider.requestTranscript(row.recordingId, signal);
     if (!artifact.ready) {
       if (deadline) {
+        await bestEffort("cleanup timed out meeting recording", this.cleanupRecording(row, signal));
         await this.finish(row, "failed", errors.transcript);
         return;
       }
@@ -789,8 +792,15 @@ function nextObservation(
     if (event.status === "ended" && row.recordingId) status = "processing";
     if (event.recordingId) actions.push("transcript");
   } else if (event.status === "failed") {
-    if (event.error === "join" || event.error === "admission") closedAt ??= event.occurredAt;
+    if (event.error === "join" || event.error === "admission" || event.error === "transcript")
+      closedAt ??= event.occurredAt;
     else if (!closedAt) actions.push("leave");
+    if (
+      (event.error === "transcript" || event.error === "capture") &&
+      (event.recordingId ?? row.recordingId)
+    ) {
+      actions.push("cleanup");
+    }
   } else {
     if (row.status === "failed" && !row.externalId && row.requestedAt) {
       return { data: { closedAt: null }, actions: ["leave"] };
