@@ -278,11 +278,23 @@ describe("Attendee webhook verification and event mapping", () => {
   });
 
   it.each([
-    ["could_not_join_meeting", "waiting_room_timeout_exceeded", "ended", "failed", "admission"],
-    ["could_not_join_meeting", "request_to_join_denied", "ended", "failed", "admission"],
-    ["could_not_join_meeting", "meeting_not_found", "ended", "failed", "join"],
-    ["could_not_join_meeting", "login_required", "ended", "failed", "join"],
-    ["could_not_join_meeting", "leave_requested_before_bot_joined", "ended", "ended", undefined],
+    [
+      "could_not_join_meeting",
+      "waiting_room_timeout_exceeded",
+      "fatal_error",
+      "failed",
+      "admission",
+    ],
+    ["could_not_join_meeting", "request_to_join_denied", "fatal_error", "failed", "admission"],
+    ["could_not_join_meeting", "meeting_not_found", "fatal_error", "failed", "join"],
+    ["could_not_join_meeting", "login_required", "fatal_error", "failed", "join"],
+    [
+      "could_not_join_meeting",
+      "leave_requested_before_bot_joined",
+      "fatal_error",
+      "ended",
+      undefined,
+    ],
     [
       "recording_permission_denied",
       "host_denied_permission",
@@ -344,7 +356,7 @@ describe("Attendee API lifecycle, transcript, attendance, and deletion", () => {
     await expect(provider.deleteRecording(ATTENDEE_BOT_ID, signal)).resolves.toBeUndefined();
   });
 
-  it("cancels an unstarted ready bot with DELETE when leave returns 400", async () => {
+  it("cancels an unstarted scheduled bot with DELETE when leave returns 400", async () => {
     const calls: string[] = [];
     const provider = createProvider({
       fetch: async (url, init) => {
@@ -357,7 +369,7 @@ describe("Attendee API lifecycle, transcript, attendance, and deletion", () => {
         if (method === "GET" && path === `/api/v1/bots/${ATTENDEE_BOT_ID}`) {
           return Response.json({
             id: ATTENDEE_BOT_ID,
-            state: "ready",
+            state: "scheduled",
             recording_state: "not_started",
             transcription_state: "not_started",
             events: [],
@@ -378,6 +390,162 @@ describe("Attendee API lifecycle, transcript, attendance, and deletion", () => {
       `GET /api/v1/bots/${ATTENDEE_BOT_ID}`,
       `DELETE /api/v1/bots/${ATTENDEE_BOT_ID}`,
     ]);
+  });
+
+  it("maps fatal_error in get() to ended for leave_requested_before_bot_joined and admission failure for waiting room timeout", async () => {
+    const subTypes = [
+      "leave_requested_before_bot_joined",
+      "waiting_room_timeout_exceeded",
+    ] as const;
+    let index = 0;
+    const provider = createProvider({
+      fetch: async () =>
+        Response.json({
+          id: ATTENDEE_BOT_ID,
+          state: "fatal_error",
+          recording_state: "not_started",
+          transcription_state: "not_started",
+          events: [
+            {
+              type: "could_not_join_meeting",
+              sub_type: subTypes[index++],
+              created_at: "2026-11-19T18:05:00.000Z",
+            },
+          ],
+        }),
+    });
+
+    const leftEarly = await provider.get(ATTENDEE_BOT_ID, signal);
+    expect(leftEarly).toMatchObject({ externalId: ATTENDEE_BOT_ID, status: "ended" });
+    expect(leftEarly).not.toHaveProperty("error");
+
+    const timedOut = await provider.get(ATTENDEE_BOT_ID, signal);
+    expect(timedOut).toMatchObject({
+      externalId: ATTENDEE_BOT_ID,
+      status: "failed",
+      error: "admission",
+    });
+  });
+
+  it("follows same-host http:// DRF pagination links over https:// baseUrl and rejects foreign origins", async () => {
+    const base = 1_763_575_200_000;
+    const requestedUrls: string[] = [];
+    const provider = createProvider({
+      fetch: async (url) => {
+        const href = String(url);
+        requestedUrls.push(href);
+        const parsed = new URL(href);
+        if (parsed.pathname === `/api/v1/bots/${ATTENDEE_BOT_ID}`) {
+          return Response.json({
+            id: ATTENDEE_BOT_ID,
+            bot_name: "Atlas · Rakazo",
+            state: "ended",
+            recording_state: "complete",
+            transcription_state: "complete",
+            events: [],
+          });
+        }
+        if (parsed.pathname === `/api/v1/bots/${ATTENDEE_BOT_ID}/recording`) {
+          return Response.json({ start_timestamp_ms: base });
+        }
+        if (parsed.pathname === `/api/v1/bots/${ATTENDEE_BOT_ID}/participants`) {
+          if (!parsed.searchParams.get("cursor")) {
+            return Response.json({
+              results: [{ id: "1", uuid: "u-1", name: "Alex", is_host: true }],
+              next: `http://attendee.example.test/api/v1/bots/${ATTENDEE_BOT_ID}/participants?cursor=p2`,
+            });
+          }
+          return Response.json({
+            results: [{ id: "2", uuid: "u-2", name: "Sam", is_host: false }],
+            next: null,
+          });
+        }
+        if (parsed.pathname === `/api/v1/bots/${ATTENDEE_BOT_ID}/participant_events`) {
+          if (!parsed.searchParams.get("cursor")) {
+            return Response.json({
+              results: [
+                {
+                  id: "e1",
+                  participant_uuid: "u-1",
+                  participant_name: "Alex",
+                  event_type: "join",
+                  timestamp_ms: base + 1_000,
+                },
+              ],
+              next: `http://attendee.example.test/api/v1/bots/${ATTENDEE_BOT_ID}/participant_events?cursor=e2`,
+            });
+          }
+          return Response.json({
+            results: [
+              {
+                id: "e2",
+                participant_uuid: "u-2",
+                participant_name: "Sam",
+                event_type: "join",
+                timestamp_ms: base + 5_000,
+              },
+            ],
+            next: null,
+          });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+
+    const attendance = await provider.downloadAttendees(ATTENDEE_BOT_ID, signal);
+    expect(attendance).toEqual({
+      attendees: [
+        { name: "Alex", host: true, intervals: [{ joinedMs: 1_000 }] },
+        { name: "Sam", intervals: [{ joinedMs: 5_000 }] },
+      ],
+      complete: true,
+    });
+    expect(requestedUrls.every((u) => u.startsWith("https://attendee.example.test/"))).toBe(true);
+    expect(requestedUrls).toContain(
+      `https://attendee.example.test/api/v1/bots/${ATTENDEE_BOT_ID}/participants?cursor=p2`,
+    );
+    expect(requestedUrls).toContain(
+      `https://attendee.example.test/api/v1/bots/${ATTENDEE_BOT_ID}/participant_events?cursor=e2`,
+    );
+
+    const foreignCalls: string[] = [];
+    const foreignProvider = createProvider({
+      fetch: async (url) => {
+        const href = String(url);
+        foreignCalls.push(href);
+        const parsed = new URL(href);
+        if (parsed.pathname === `/api/v1/bots/${ATTENDEE_BOT_ID}`) {
+          return Response.json({
+            id: ATTENDEE_BOT_ID,
+            bot_name: "Atlas · Rakazo",
+            state: "ended",
+            recording_state: "complete",
+            transcription_state: "complete",
+            events: [],
+          });
+        }
+        if (parsed.pathname === `/api/v1/bots/${ATTENDEE_BOT_ID}/recording`) {
+          return Response.json({ start_timestamp_ms: base });
+        }
+        if (parsed.pathname === `/api/v1/bots/${ATTENDEE_BOT_ID}/participants`) {
+          return Response.json({
+            results: [{ id: "1", uuid: "u-1", name: "Alex", is_host: true }],
+            next: `http://evil.example.test/api/v1/bots/${ATTENDEE_BOT_ID}/participants?cursor=p2`,
+          });
+        }
+        if (parsed.pathname === `/api/v1/bots/${ATTENDEE_BOT_ID}/participant_events`) {
+          return Response.json({ results: [], next: null });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+
+    const partial = await foreignProvider.downloadAttendees(ATTENDEE_BOT_ID, signal);
+    expect(partial).not.toBeNull();
+    expect(partial?.complete).toBe(false);
+    expect(
+      foreignCalls.some((u) => u.includes("evil.example.test") || u.includes("cursor=p2")),
+    ).toBe(false);
   });
 
   it("rejects invalid bot IDs to prevent path traversal", async () => {

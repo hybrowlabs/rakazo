@@ -416,7 +416,9 @@ export class MeetingService {
                   current?.status === "ended" ||
                   current?.status === "processing" ||
                   (current?.status === "failed" &&
-                    (current.error === "join" || current.error === "admission"));
+                    (current.error === "join" ||
+                      current.error === "admission" ||
+                      current.error === "transcript"));
                 if (current && !alreadyLeft) {
                   await provider.leave(retired.externalId, signal);
                 }
@@ -790,7 +792,8 @@ function nextObservation(
     if (event.status === "ended" && row.recordingId) status = "processing";
     if (event.recordingId) actions.push("transcript");
   } else if (event.status === "failed") {
-    if (event.error === "join" || event.error === "admission") closedAt ??= event.occurredAt;
+    if (event.error === "join" || event.error === "admission" || event.error === "transcript")
+      closedAt ??= event.occurredAt;
     else if (!closedAt) actions.push("leave");
     if (
       (event.error === "transcript" || event.error === "capture") &&

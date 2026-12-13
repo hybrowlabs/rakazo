@@ -114,7 +114,7 @@ const MAX_UPTIME_SECONDS = 2 * 60 * 60;
 
 export type AttendeeTranscriptionProvider = "custom_async_v2" | "meeting_closed_captions";
 
-export interface AttendeeBotOptions {
+interface AttendeeBotOptions {
   transcriptionProvider?: AttendeeTranscriptionProvider;
   transcriptionAuthToken?: string;
   googleMeetUseLogin?: boolean;
@@ -122,7 +122,7 @@ export interface AttendeeBotOptions {
   webhookUrl?: string;
 }
 
-export interface AttendeeProviderConfig extends AttendeeBotOptions {
+interface AttendeeProviderConfig extends AttendeeBotOptions {
   baseUrl: string;
   apiKey: string;
   webhookSecret: string;
@@ -493,6 +493,18 @@ export class AttendeeMeetingProvider implements MeetingProvider {
   }
 }
 
+function isCompatibleNextOrigin(base: URL, target: URL): boolean {
+  if (base.username || base.password || target.username || target.password) return false;
+  if (target.origin === base.origin) return true;
+  // Attendee behind TLS-terminating ingress with DJANGO_SSL_REQUIRE=false emits http:// DRF
+  // pagination links for the same host; call() always issues the request against this.baseUrl.
+  if (base.protocol !== "https:" || target.protocol !== "http:") return false;
+  if (target.hostname !== base.hostname) return false;
+  const defaultPorts =
+    (base.port === "" || base.port === "443") && (target.port === "" || target.port === "80");
+  return defaultPorts || (base.port !== "" && target.port === base.port);
+}
+
 function resolveNextApiPath(baseUrl: string, nextHref: string): string | null {
   let target: URL;
   try {
@@ -501,7 +513,7 @@ function resolveNextApiPath(baseUrl: string, nextHref: string): string | null {
     return null;
   }
   const base = new URL(`${baseUrl}/`);
-  if (target.origin !== base.origin || target.username || target.password) return null;
+  if (!isCompatibleNextOrigin(base, target)) return null;
   const apiPrefix = `${base.pathname.replace(/\/+$/, "")}/api/v1/`;
   if (!target.pathname.startsWith(apiPrefix)) return null;
   return `${target.pathname.slice(apiPrefix.length)}${target.search}`;
@@ -614,6 +626,7 @@ function botStatusFor(
   if (bot.state === "fatal_error") {
     const failedJoin = events.find((e) => e.type === "could_not_join_meeting");
     const subType = failedJoin?.sub_type ?? lastEvent?.sub_type;
+    if (subType === "leave_requested_before_bot_joined") return { status: "ended" };
     return { status: "failed", error: isAdmissionSubType(subType) ? "admission" : "join" };
   }
   return webhookStatusFor(bot.id, bot.state, lastEvent?.type ?? "", lastEvent?.sub_type);

@@ -255,7 +255,7 @@ describe.skipIf(!databaseUrl)("Attendee MeetingService PostgreSQL lifecycle", ()
         bot_metadata: { meetingSessionId: failedSessionId },
         trigger: "bot.state_change",
         data: {
-          new_state: "ended",
+          new_state: "fatal_error",
           old_state: "waiting_room",
           created_at: "2026-11-19T18:25:00.000Z",
           event_type: "could_not_join_meeting",
@@ -275,6 +275,49 @@ describe.skipIf(!databaseUrl)("Attendee MeetingService PostgreSQL lifecycle", ()
         expect(failed.activeKey).toBeNull();
         expect(failed.closedAt).not.toBeNull();
       });
+
+      // 6. Terminal transcript failure directly from joined closes session, clears activeKey, and cleans up without calling leave.
+      emulator.botState = "joined_recording";
+      emulator.recordingState = "in_progress";
+      emulator.transcriptionState = "not_started";
+      emulator.requests.length = 0;
+      const transcriptFailSessionId = await runAsTenant(actorA, async () => {
+        await service.join(actorA, botA, "https://meet.google.com/txf-fail-tst", true);
+        const { meetings } = await service.list(actorA, botA);
+        return meetings[0]!.id;
+      });
+      emulator.botState = "ended";
+      emulator.recordingState = "complete";
+      emulator.transcriptionState = "failed";
+      const txFailWebhook = signedAttendeeEvent({
+        idempotency_key: "44444444-4444-4444-8444-444444444444",
+        bot_id: ATTENDEE_BOT_ID,
+        bot_metadata: { meetingSessionId: transcriptFailSessionId },
+        trigger: "bot.state_change",
+        data: {
+          new_state: "ended",
+          old_state: "post_processing",
+          created_at: "2026-11-19T18:40:00.000Z",
+          event_type: "post_processing_completed",
+          event_sub_type: null,
+          event_metadata: { transcription_errors: ["stt_failed"] },
+        },
+      });
+      const parsedTxFail = service.parseWebhook(txFailWebhook.raw, txFailWebhook.headers);
+      if (parsedTxFail !== "invalid" && parsedTxFail !== "ignored") {
+        await service.accept(parsedTxFail);
+      }
+      await service.work({ sessionId: transcriptFailSessionId, action: "cleanup" });
+      await runAsTenant(actorA, async () => {
+        const txFailed = await prisma.meetingSession.findUniqueOrThrow({
+          where: { id: transcriptFailSessionId },
+        });
+        expect(txFailed.status).toBe("failed");
+        expect(txFailed.closedAt).not.toBeNull();
+        expect(txFailed.activeKey).toBeNull();
+      });
+      expect(emulator.requests.some((r) => r.path.endsWith("/leave"))).toBe(false);
+      expect(emulator.requests.some((r) => r.path.endsWith("/delete_data"))).toBe(true);
     } finally {
       await jobs.close();
       await pool.end();

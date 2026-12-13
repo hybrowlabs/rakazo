@@ -37,7 +37,7 @@ Configure Attendee's project-level (or bot-level) webhook to deliver `bot.state_
 Platform and feature notes for Attendee:
 
 - **Google Meet**: Joins as a guest when `MEETING_ATTENDEE_GOOGLE_MEET_USE_LOGIN=false` (host must admit the bot from the waiting room), or signed-in when Attendee Google Meet bot login credentials are configured.
-- **Zoom**: Requires a Zoom Marketplace General App with Meeting SDK credentials configured in Attendee.
+- **Zoom**: Requires a Zoom Marketplace General App with Meeting SDK credentials configured in Attendee. In Attendee `a37069b`, `meeting_closed_captions` and `voice_agent_settings` also require Zoom's web SDK (`zoom_settings.sdk: "web"`; Attendee defaults to `"native"`).
 - **Microsoft Teams**: Supports guest join when allowed by the meeting tenant, or signed-in join via Attendee Teams credentials; speaker diarization uses speaker events over the mixed Teams Web audio stream.
 - **Branded camera and live voice**: Opt-in via `MEETING_ATTENDEE_ENABLE_VOICE_AGENT=true` (requires Attendee to run with `ENABLE_VOICE_AGENTS=true` plus `MEETING_PUBLIC_ORIGIN` and `MEETING_SIGNING_KEY` in Rakazo). When disabled (the default), Rakazo omits `voice_agent_settings` so deployments with `MEETING_PUBLIC_ORIGIN` still join cleanly when Attendee disables voice agents. Attendee does not provide Recall's separate bot-output speaker ID for post-meeting transcript attribution.
 - **Calendar auto-join**: Not yet implemented for Attendee; manual joins, status updates, leave, transcript import, Space Artifacts, and deletion work without calendar credentials.
