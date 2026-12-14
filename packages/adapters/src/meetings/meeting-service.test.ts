@@ -258,4 +258,116 @@ describe("MeetingService terminal transcript failure handling", () => {
       scheduledFor.getTime() + 4 * 60_000,
     );
   });
+
+  it("uses configured botName override instead of '<bot> · Rakazo' when joining a call", async () => {
+    const join = vi.fn(async (req) => ({
+      externalId: "attendee-bot-override",
+      sessionId: req.sessionId,
+      occurredAt: new Date(),
+      status: "joining" as const,
+    }));
+    const provider: MeetingProvider = {
+      describe: () => ({
+        id: "attendee",
+        contractVersion: "1",
+        adapterVersion: "1",
+        capabilities: { platforms: ["google_meet"], attendees: true },
+      }),
+      join,
+      find: vi.fn(),
+      get: vi.fn(),
+      leave: vi.fn(),
+      requestTranscript: vi.fn(),
+      transcriptReady: vi.fn(),
+      downloadTranscript: vi.fn(),
+      deleteRecording: vi.fn(),
+      verifyWebhook: vi.fn(),
+    };
+
+    let stored: Record<string, unknown> | null = null;
+    const jobs: JobPublisher = {
+      enqueue: vi.fn(async () => {}),
+      enqueueIn: vi.fn(async () => {}),
+      enqueueManyIn: vi.fn(async () => {}),
+      cancel: vi.fn(async () => {}),
+      cancelIn: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    };
+    const tx = {
+      $queryRaw: vi.fn(async () => (stored ? [{ id: stored.id }] : [])),
+      meetingSession: {
+        count: vi.fn(async () => 0),
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          stored = {
+            ...data,
+            externalId: null,
+            recordingId: null,
+            transcriptId: null,
+            transcript: null,
+            attendees: null,
+            error: null,
+            requestedAt: null,
+            receivedAt: null,
+            closedAt: null,
+            createdAt: new Date(),
+          };
+          return { ...stored };
+        }),
+        findUnique: vi.fn(async () => (stored ? { ...stored } : null)),
+        update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          Object.assign(stored!, data);
+          return { ...stored! };
+        }),
+      },
+      meetingAllowanceUse: {
+        count: vi.fn(async () => 0),
+      },
+    };
+    const prisma = {
+      $queryRaw: vi.fn(async () => [{ fence: 1n }]),
+      bot: {
+        findFirst: vi.fn(async () => ({ id: "bot-1", name: "Rez" })),
+      },
+      meetingSession: {
+        findFirst: vi.fn(async () => (stored ? { ...stored } : null)),
+        findUnique: vi.fn(async () => (stored ? { ...stored } : null)),
+        count: vi.fn(async () => (stored ? 1 : 0)),
+        updateMany: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          Object.assign(stored!, data);
+          return { count: 1 };
+        }),
+      },
+      spaceMember: {
+        findFirst: vi.fn(async () => ({ id: "member-1" })),
+      },
+      $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+    } as unknown as PrismaClient;
+
+    const events: ThreadEvents = {
+      publishSpaceChange: vi.fn(async () => {}),
+    } as unknown as ThreadEvents;
+
+    const service = new MeetingService({
+      prisma,
+      jobs,
+      events,
+      spaceIds: new Set(["space-1"]),
+      provider,
+      botName: "Hybrowlabs meetings",
+    });
+
+    await service.startSession(
+      { spaceId: "space-1", userId: "user-1" },
+      "bot-1",
+      "https://meet.google.com/abc-defg-hij",
+      { shareTranscript: false },
+    );
+
+    expect(join).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botName: "Hybrowlabs meetings",
+      }),
+      expect.any(AbortSignal),
+    );
+  });
 });

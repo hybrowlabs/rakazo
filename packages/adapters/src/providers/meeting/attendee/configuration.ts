@@ -109,6 +109,7 @@ export async function configuredAttendeeMeeting(source: NodeJS.ProcessEnv) {
     "MEETING_ATTENDEE_ENABLE_VOICE_AGENT",
   );
   const webhookUrl = parseOptionalWebhookUrl(source.MEETING_ATTENDEE_WEBHOOK_URL);
+  const botDisplayName = source.MEETING_BOT_NAME?.trim().slice(0, 100) || undefined;
 
   const meeting = new AttendeeMeetingProvider({
     baseUrl,
@@ -119,6 +120,7 @@ export async function configuredAttendeeMeeting(source: NodeJS.ProcessEnv) {
     googleMeetUseLogin,
     enableVoiceAgent,
     webhookUrl,
+    botDisplayName,
   });
 
   return { meeting };

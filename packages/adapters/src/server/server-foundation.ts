@@ -29,6 +29,7 @@ import { meetingCalendarScope } from "../meetings/calendar/calendar-notification
 import { MeetingCalendarService } from "../meetings/calendar/calendar-service.js";
 import { configuredMeetingMedia } from "../meetings/meeting-media-grant.js";
 import {
+  configuredMeetingBotName,
   configuredMeetingProviders,
   configuredMeetingSpaces,
 } from "../meetings/meeting-provider.js";
@@ -250,12 +251,14 @@ export async function createMeetingServices(input: {
   const { prisma, jobs, events } = input;
   const { meeting: provider, calendar: calendarProvider } = await configuredMeetingProviders();
   const media = provider && configuredMeetingMedia();
+  const botName = configuredMeetingBotName();
   const meetings = new MeetingService({
     prisma,
     jobs,
     events,
     provider,
     spaceIds: provider && configuredMeetingSpaces(provider),
+    botName,
     buildJoin: media?.buildJoin,
   });
   const calendar =
@@ -266,6 +269,7 @@ export async function createMeetingServices(input: {
       provider: calendarProvider,
       webOrigin: input.webOrigin,
       oauthStateKey: resolveMeetingSigningKey(),
+      botName,
       enabled: (spaceId) => meetings.enabled(spaceId),
       buildJoin: media?.buildJoin ?? ((join) => join),
       publish: async ({ spaceId, userId }) => {
