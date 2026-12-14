@@ -2624,19 +2624,19 @@ describe("BoatSandboxProvider", () => {
 
   it("restores over read-only files a kept disk already holds", async () => {
     const { api, provider, computer } = await boat();
-    const pack = "/home/user/rakazo-home/repo/.git/objects/pack/pack-1.idx";
-    api.files(computer.id).set(pack, {
+    const object = "/home/user/rakazo-home/repo/.git/objects/ab/cdef0123456789";
+    api.files(computer.id).set(object, {
       content: Uint8Array.from([1]),
       executable: false,
       readOnly: true,
     });
     async function* files() {
-      yield { path: "repo/.git/objects/pack/pack-1.idx", content: Uint8Array.from([2]) };
+      yield { path: "repo/.git/objects/ab/cdef0123456789", content: Uint8Array.from([2]) };
     }
 
     await provider.importWorkspace(computer, files(), context);
 
-    expect(api.files(computer.id).get(pack)?.content).toEqual(Uint8Array.from([2]));
+    expect(api.files(computer.id).get(object)?.content).toEqual(Uint8Array.from([2]));
   });
 
   it("names listed files from the folder it walked when the request repeats the workspace", async () => {

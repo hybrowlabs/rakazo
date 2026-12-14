@@ -6,6 +6,7 @@ import type { AgentHomeStore, JobPublisher, SandboxProvider } from "@rakazo/adap
 import {
   SandboxDamagedError,
   SandboxDiskTooLargeError,
+  SandboxFileTooLargeError,
   SandboxProviderAccountError,
   SandboxRateLimitError,
   SandboxUnavailableError,
@@ -1711,6 +1712,47 @@ describe("maximum active lifetime", () => {
       );
       expect(harness.sandbox.stop).not.toHaveBeenCalled();
     });
+
+    it.each([
+      [
+        "SandboxFileTooLargeError",
+        new SandboxFileTooLargeError(64 * 1024 * 1024),
+        "file_too_large",
+      ],
+      ["WorkspaceTooLargeError (bytes)", new WorkspaceTooLargeError("bytes"), "too_large"],
+      ["WorkspaceTooLargeError (files)", new WorkspaceTooLargeError("files"), "too_many_files"],
+    ])(
+      "stops a computer past the cap when checkpoint fails with %s, preserving homeRevision",
+      async (_label, exportError, reason) => {
+        vi.stubEnv("COMPUTER_MAX_ACTIVE_UNBILLED_MS", String(unbilledLimit));
+        const sink = createTestSink();
+        installLogger(createLogger({ service: "test", sinks: [sink] }));
+        const harness = idleHarness({
+          billsWhileRunning: false,
+          runningSince: pastUnbilled,
+          exportError,
+          persistentHome: false,
+        });
+
+        await expect(
+          sleepComputerIfIdle(harness.deps, harness.computer.id),
+        ).resolves.toBeUndefined();
+
+        expect(harness.home.commit).not.toHaveBeenCalled();
+        expect(harness.sandbox.stop).toHaveBeenCalledOnce();
+        expect(harness.computer.state).toBe("suspended");
+        expect(harness.computer.homeRevision).toBe("rev-before");
+        expect(harness.jobs.enqueue).not.toHaveBeenCalled();
+        expect(sink.events).toContainEqual(
+          expect.objectContaining({
+            level: "warn",
+            message: "computer.checkpoint_skipped",
+            reason,
+            limitReached: true,
+          }),
+        );
+      },
+    );
   });
 });
 

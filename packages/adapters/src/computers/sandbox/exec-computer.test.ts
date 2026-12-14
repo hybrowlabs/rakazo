@@ -1,8 +1,15 @@
 import type { AdapterContext, ComputerRef } from "@rakazo/adapter-kit";
 import { SandboxFileTooLargeError } from "@rakazo/adapter-kit";
-import { describe, expect, it, vi } from "vitest";
+import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MAX_WORKSPACE_FILE_BYTES } from "../../storage/workspace-save-policy.js";
 import type { RawExec, RawExecEvent } from "./exec-computer.js";
 import { ExecComputer, encodeTarEntry, RawExecChannel, TarReader } from "./exec-computer.js";
+import { findEntryRecord } from "./workspace-shell.test-support.js";
+
+afterEach(() => {
+  installLogger(createLogger({ service: "test", level: "off", sinks: [] }));
+});
 
 describe("reading a file with a size limit", () => {
   it("refuses a file that grew past the limit after its size was checked, by type", async () => {
@@ -92,6 +99,113 @@ describe("workspace archive packets", () => {
     reader.push(archive.subarray(0, 513));
     expect(() => reader.finish()).toThrow("ended inside a file");
     expect(() => new TarReader(2).push(archive)).toThrow("exceeds");
+  });
+});
+
+describe("workspace export size and packfile filtering", () => {
+  it("skips files larger than 64 MiB and .git/objects/pack while exporting normal files", async () => {
+    const sink = createTestSink();
+    installLogger(createLogger({ service: "test", sinks: [sink] }));
+    const staged: Buffer[] = [];
+    const tarArchive = Buffer.concat([
+      ...encodeTarEntry("work/report.md", Buffer.from("# summary"), false),
+      ...encodeTarEntry("work/patch.diff", Buffer.from("diff --git"), false),
+      Buffer.alloc(1024),
+    ]);
+    const exec: RawExec = async function* (_computer, command, _signal, _timeout, stdin) {
+      if (command.some((arg) => arg.includes(" workspace-save "))) {
+        const listing = [
+          findEntryRecord("f", 9, "600", "work/report.md"),
+          findEntryRecord("f", MAX_WORKSPACE_FILE_BYTES + 1, "600", "work/oversized.bin"),
+          findEntryRecord(
+            "f",
+            MAX_WORKSPACE_FILE_BYTES + 1024,
+            "600",
+            "repo/.git/objects/pack/pack-abc.pack",
+          ),
+          findEntryRecord("f", 10, "600", "work/patch.diff"),
+        ].join("");
+        yield { type: "stdout", data: Buffer.from(listing) };
+        yield { type: "exit", code: 0 };
+        return;
+      }
+      if (command.includes("rakazo-export-list")) {
+        if (stdin) {
+          for await (const chunk of stdin) staged.push(Buffer.from(chunk));
+        }
+        yield { type: "exit", code: 0 };
+        return;
+      }
+      if (command.includes("tar")) {
+        yield { type: "stdout", data: tarArchive };
+        yield { type: "exit", code: 0 };
+        return;
+      }
+      yield { type: "exit", code: 0 };
+    };
+    const computer = new ExecComputer(exec, "kubernetes");
+    const context = { signal: new AbortController().signal } as AdapterContext;
+    const files = [];
+    for await (const file of computer.exportWorkspace({ id: "pod-1" } as ComputerRef, context)) {
+      files.push(file);
+    }
+    expect(Buffer.concat(staged).toString("utf8")).toBe("work/report.md\0work/patch.diff\0");
+    expect(files.map((file) => file.path)).toEqual(["work/report.md", "work/patch.diff"]);
+    expect(sink.events).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        message: "computer.workspace_export_skipped_oversized_files",
+        "computer.id": "pod-1",
+        provider: "kubernetes",
+        maxFileBytes: MAX_WORKSPACE_FILE_BYTES,
+        count: 1,
+        paths: ["work/oversized.bin"],
+      }),
+    );
+  });
+
+  it("logs a bounded warning and skips tar when every workspace file exceeds 64 MiB", async () => {
+    const sink = createTestSink();
+    installLogger(createLogger({ service: "test", sinks: [sink] }));
+    const ranTar = vi.fn();
+    const oversizedEntries = Array.from({ length: 22 }, (_, index) =>
+      findEntryRecord(
+        "f",
+        MAX_WORKSPACE_FILE_BYTES + index + 1,
+        "600",
+        `downloads/blob-${index}.bin`,
+      ),
+    ).join("");
+    const exec: RawExec = async function* (_computer, command) {
+      if (command.some((arg) => arg.includes(" workspace-save "))) {
+        yield { type: "stdout", data: Buffer.from(oversizedEntries) };
+        yield { type: "exit", code: 0 };
+        return;
+      }
+      if (command.includes("tar")) ranTar();
+      yield { type: "exit", code: 0 };
+    };
+    const computer = new ExecComputer(exec, "kubernetes");
+    const context = { signal: new AbortController().signal } as AdapterContext;
+    const files = [];
+    for await (const file of computer.exportWorkspace({ id: "pod-2" } as ComputerRef, context)) {
+      files.push(file);
+    }
+    expect(files).toEqual([]);
+    expect(ranTar).not.toHaveBeenCalled();
+    expect(sink.events).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        message: "computer.workspace_export_skipped_oversized_files",
+        "computer.id": "pod-2",
+        count: 22,
+        omittedCount: 2,
+      }),
+    );
+    const warning = sink.events.find(
+      (event) => event.message === "computer.workspace_export_skipped_oversized_files",
+    );
+    expect(warning?.paths).toHaveLength(20);
   });
 });
 

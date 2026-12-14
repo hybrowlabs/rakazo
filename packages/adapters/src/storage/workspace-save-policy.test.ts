@@ -23,6 +23,7 @@ describe("home save exclusions", () => {
     "__pycache__",
     ".next",
     ".turbo",
+    ".git/objects/pack",
   ])("prunes %s directories at any depth", (name) => {
     for (const prefix of ["", "project/nested/"]) {
       expect(shouldSkipPortableWorkspaceFile(`${prefix}${name}`, true)).toBe(true);
@@ -58,6 +59,9 @@ describe("home save exclusions", () => {
     "project/Cache/data",
     "project/lock",
     "project/WidevineCdm/notes.txt",
+    ".git/HEAD",
+    "repo/.git/config",
+    "repo/.git/objects/info/packs",
   ])("keeps %s", (name) => {
     expect(shouldSkipPortableWorkspaceFile(name)).toBe(false);
   });
@@ -74,6 +78,18 @@ describe("home save exclusions", () => {
     }
     expect(shouldSkipPortableWorkspaceFile(".browser-profiles/chromium/Default/Cookies")).toBe(
       false,
+    );
+  });
+
+  it("applies the 64 MiB single-file size limit in workspaceSaveFindCommand by default", () => {
+    expect(workspaceSaveFindCommand()).toContain("-size -67108865c");
+    expect(workspaceSaveFindCommand({ maxFileBytes: 1024 })).toContain("-size -1025c");
+    expect(workspaceSaveFindCommand({ maxFileBytes: null })).not.toContain("-size -67108865c");
+    expect(() => workspaceSaveFindCommand({ maxFileBytes: -1 })).toThrow(
+      "invalid workspace file size limit",
+    );
+    expect(() => workspaceSaveFindCommand({ maxFileBytes: 1.5 })).toThrow(
+      "invalid workspace file size limit",
     );
   });
 });
@@ -105,6 +121,7 @@ describe.skipIf(findVersion.status !== 0 || !findVersion.stdout.includes("GNU"))
           "project/Cache/data",
           "untagged/CACHEDIR.TAG",
           "untagged/data",
+          "repo/.git/HEAD",
           // A tag in the home itself never prunes the home.
           "CACHEDIR.TAG",
         ];
@@ -112,6 +129,7 @@ describe.skipIf(findVersion.status !== 0 || !findVersion.stdout.includes("GNU"))
           ".cache",
           "project/node_modules",
           "project/.yarn/cache",
+          "repo/.git/objects/pack",
           ".browser-profiles/chromium/Default/Code Cache",
           "rust/target",
           "café/cache",
@@ -173,6 +191,32 @@ describe.skipIf(findVersion.status !== 0 || !findVersion.stdout.includes("GNU"))
             (await readFile(path.join(scratch, "out.sizes"), "utf8")).trim().split("\n"),
           ).toHaveLength(kept.length);
         }
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    });
+
+    it("skips single files above maxFileBytes while keeping files at or below the limit", async () => {
+      const scratch = await mkdtemp(path.join(tmpdir(), "rakazo-find-size-"));
+      try {
+        await mkdir(path.join(scratch, "work"), { recursive: true });
+        await writeFile(path.join(scratch, "work/small.txt"), "ok");
+        await writeFile(path.join(scratch, "work/exact.bin"), Buffer.alloc(16, 1));
+        await writeFile(path.join(scratch, "work/oversized.bin"), Buffer.alloc(17, 2));
+        const result = spawnSync(
+          "bash",
+          [
+            "-c",
+            `cd "$1" && ${workspaceSaveFindCommand({ maxFileBytes: 16 })} -printf '%P\\0'`,
+            "workspace-save-size-test",
+            scratch,
+          ],
+          { encoding: "utf8" },
+        );
+        expect(result.stderr).toBe("");
+        expect(result.status).toBe(0);
+        const names = result.stdout.split("\0").filter(Boolean).sort();
+        expect(names).toEqual(["work/exact.bin", "work/small.txt"]);
       } finally {
         await rm(scratch, { recursive: true, force: true });
       }

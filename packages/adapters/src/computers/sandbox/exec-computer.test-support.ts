@@ -42,8 +42,7 @@ export function execComputerShell() {
       for (const [name, file] of files) {
         if (!name.startsWith(`${directory}/`)) continue;
         const relative = name.slice(directory.length + 1);
-        if (!command.includes("-maxdepth")) stdout += `${relative}\0`;
-        else if (!relative.includes("/"))
+        if (!command.includes("-maxdepth") || !relative.includes("/"))
           stdout += findEntryRecord(
             "f",
             file.content.length,
