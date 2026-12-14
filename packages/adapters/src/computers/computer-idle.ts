@@ -10,6 +10,7 @@ import {
   isSandboxProviderOutage,
   runJobKey,
   SandboxDiskTooLargeError,
+  SandboxFileTooLargeError,
   SandboxProviderAccountError,
   SandboxRateLimitError,
   SandboxUnavailableError,
@@ -711,6 +712,20 @@ export async function sleepComputerIfIdle(
         "computer.id": computerId,
         provider: computer.kind,
         reason: sleepDeferReason(error),
+      });
+    } else if (
+      limitReached &&
+      (error instanceof SandboxFileTooLargeError || error instanceof WorkspaceTooLargeError)
+    ) {
+      // Past the active limit, an uncheckpointable workspace must not pin a compute slot forever.
+      // Skip the failing checkpoint so the pod stops and preserves the last saved homeRevision.
+      getLogger().warn("computer.checkpoint_skipped", {
+        "computer.id": computerId,
+        provider: computer.kind,
+        reason:
+          error instanceof SandboxFileTooLargeError ? "file_too_large" : sleepDeferReason(error),
+        limitReached: true,
+        error,
       });
     } else {
       const kept = await deps.prisma.computer.updateMany({

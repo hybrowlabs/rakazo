@@ -16,6 +16,7 @@ import { WebSocketServer } from "ws";
 import { encodeTarEntry, TarReader } from "../../../computers/sandbox/exec-computer.js";
 import { isSandboxGoneError } from "../../../computers/sandbox/sandbox-errors.js";
 import { settleMachineCleanup } from "../../../computers/sandbox/sandbox-test-support.js";
+import { findEntryRecord } from "../../../computers/sandbox/workspace-shell.test-support.js";
 import { ComputerBrowserProvider } from "../../../computers/screens/computer-browser.js";
 import type { KubernetesSandboxSdk } from "./kubernetes-sandbox.js";
 import { KubernetesSandboxProvider } from "./kubernetes-sandbox.js";
@@ -823,7 +824,13 @@ describe("KubernetesSandboxProvider", () => {
             command.includes("find") ||
             command.some((arg) => arg.includes("find . -regextype"))
           ) {
-            args[4]?.write(["a.txt", ".browser-profiles/Cache/blob", "run.sh", ""].join("\0"));
+            args[4]?.write(
+              [
+                findEntryRecord("f", binary.length, "600", "a.txt"),
+                findEntryRecord("f", 128, "600", ".browser-profiles/Cache/blob"),
+                findEntryRecord("f", 2, "700", "run.sh"),
+              ].join(""),
+            );
           } else if (command.includes("tar")) {
             expect(args[6]).toBeNull();
             args[4]?.write(archive.subarray(0, 700));

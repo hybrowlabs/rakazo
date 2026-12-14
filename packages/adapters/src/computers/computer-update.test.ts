@@ -142,6 +142,88 @@ describe("background computer maintenance", () => {
     await performComputerUpdate(deps, row.id);
     expect(replacement).toHaveBeenCalledOnce();
   });
+  it("recovers a member-scoped computer via memberBotId instead of bot.computerId", async () => {
+    const { row, deps, computer } = fixture();
+    row.action = "recover";
+    Object.assign(row.computer, {
+      scope: "member",
+      userId: "member-user",
+      memberBotId: row.botId,
+      bots: [],
+    });
+    const botFindFirst = vi.mocked(deps.prisma.bot.findFirst);
+    botFindFirst.mockResolvedValueOnce({ userId: "bot-creator" } as never);
+    replacement.mockResolvedValueOnce({} as Awaited<ReturnType<typeof replaceComputer>>);
+
+    await performComputerUpdate(deps, row.id);
+
+    expect(botFindFirst).toHaveBeenCalledExactlyOnceWith({
+      where: { id: row.botId, archivedAt: null },
+      select: { userId: true },
+    });
+    expect(replacement).toHaveBeenCalledWith(
+      deps,
+      row.computerId,
+      "recover",
+      expect.objectContaining({
+        botId: row.botId,
+        spaceId: "space",
+        userId: "member-user",
+      }),
+      "none",
+      expect.any(Function),
+    );
+    expect(row.status).toBe("completed");
+    expect(computer.updateMany).toHaveBeenCalledWith({
+      where: { id: row.computerId, maintenanceId: row.id },
+      data: { maintenanceId: null },
+    });
+  });
+  it.each([
+    ["mismatched memberBotId", "other-bot"],
+    ["missing memberBotId", null],
+  ])("rejects a member-scoped computer with %s", async (_label, memberBotId) => {
+    const { row, deps } = fixture();
+    row.action = "recover";
+    Object.assign(row.computer, { scope: "member", memberBotId, bots: [] });
+    const botFindFirst = vi.mocked(deps.prisma.bot.findFirst);
+
+    await performComputerUpdate(deps, row.id);
+
+    expect(botFindFirst).not.toHaveBeenCalled();
+    expect(replacement).not.toHaveBeenCalled();
+    expect(row.status).toBe("failed");
+  });
+  it("rejects a member-scoped computer whose bot is archived", async () => {
+    const { row, deps } = fixture();
+    row.action = "recover";
+    Object.assign(row.computer, { scope: "member", memberBotId: row.botId, bots: [] });
+    const botFindFirst = vi.mocked(deps.prisma.bot.findFirst);
+    botFindFirst.mockResolvedValueOnce(null);
+
+    await performComputerUpdate(deps, row.id);
+
+    expect(botFindFirst).toHaveBeenCalledExactlyOnceWith({
+      where: { id: row.botId, archivedAt: null },
+      select: { userId: true },
+    });
+    expect(replacement).not.toHaveBeenCalled();
+    expect(row.status).toBe("failed");
+  });
+  it("keeps the bot.computerId check for non-member computers", async () => {
+    const { row, deps } = fixture();
+    const botFindFirst = vi.mocked(deps.prisma.bot.findFirst);
+    replacement.mockResolvedValueOnce({} as Awaited<ReturnType<typeof replaceComputer>>);
+
+    await performComputerUpdate(deps, row.id);
+
+    expect(botFindFirst).toHaveBeenCalledExactlyOnceWith({
+      where: { id: row.botId, computerId: row.computerId, archivedAt: null },
+      select: { userId: true },
+    });
+    expect(replacement).toHaveBeenCalledOnce();
+    expect(row.status).toBe("completed");
+  });
   it("signals the Space when the update starts, at each stage, and when it ends", async () => {
     const { row, deps, events } = fixture();
     const signalledAt: string[] = [];

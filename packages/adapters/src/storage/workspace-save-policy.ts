@@ -15,6 +15,9 @@ export const WORKSPACE_SAVE_LIMITS: WorkspaceExportLimits = {
   maxFiles: 1_000_000,
 };
 
+/** The largest single file a portable workspace export carries (64 MiB). */
+export const MAX_WORKSPACE_FILE_BYTES = 64 * 1024 * 1024;
+
 /**
  * The save limits a deployment runs with: `WORKSPACE_SAVE_MAX_GB` (GiB; decimals such as 0.5
  * are allowed, up to 100) replaces the byte limit, and the file limit stays. Unset or empty
@@ -87,7 +90,7 @@ const alternatives = (names: readonly string[]) =>
 const exclusions = [
   {
     pattern:
-      "(.*/)?(\\.cache|\\.npm|\\.pnpm-store|\\.local/share/pnpm/store|node_modules|\\.venv|__pycache__|\\.next|\\.turbo|\\.yarn/cache)",
+      "(.*/)?(\\.cache|\\.npm|\\.pnpm-store|\\.local/share/pnpm/store|node_modules|\\.venv|__pycache__|\\.next|\\.turbo|\\.yarn/cache|\\.git/objects/pack)",
     kind: "directory",
   },
   { pattern: "go/pkg/mod", kind: "directory" },
@@ -163,7 +166,13 @@ export async function isTaggedCacheDirectory(directory: string): Promise<boolean
  * are found by a first walk, since one find cannot prune on a file inside the directory without
  * starting a process per directory; the second walk reads the directory entries the first cached.
  */
-export function workspaceSaveFindCommand(): string {
+export function workspaceSaveFindCommand(options: { maxFileBytes?: number | null } = {}): string {
+  const maxFileBytes =
+    options.maxFileBytes === undefined ? MAX_WORKSPACE_FILE_BYTES : options.maxFileBytes;
+  if (maxFileBytes !== null && (!Number.isSafeInteger(maxFileBytes) || maxFileBytes < 0)) {
+    throw new Error("invalid workspace file size limit");
+  }
+  const sizeFilter = maxFileBytes === null ? "" : ` -size -${maxFileBytes + 1}c`;
   const excluded = exclusions
     .map(({ pattern, kind }) => {
       const type = kind === "directory" ? "-type d " : kind === "file" ? "-type f " : "";
@@ -184,7 +193,7 @@ export function workspaceSaveFindCommand(): string {
     "IFS='\n'",
     "set -f",
     // Place the pruned directories and filter before the caller's actions in one O(N) pass.
-    'set -- $tags \\) \\) -prune -o -type f "$@"',
+    `set -- $tags \\) \\) -prune -o -type f${sizeFilter} "$@"`,
     `exec ${find} \\( ${excluded} -o -type d \\( -false "$@"`,
   ].join("\n");
   return `sh -c ${shellQuote(script)} workspace-save`;

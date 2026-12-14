@@ -12,7 +12,9 @@ import type {
 import { SandboxFileTooLargeError } from "@rakazo/adapter-kit";
 import { COMPUTER_CACHE_ENV } from "@rakazo/core/node/desktop-runtime";
 import { boundedSandboxCommandTimeoutMs } from "@rakazo/core/node/sandbox-command";
+import { getLogger } from "@rakazo/logging";
 import {
+  MAX_WORKSPACE_FILE_BYTES,
   shouldSkipPortableWorkspaceFile,
   workspaceSaveFindCommand,
 } from "../../storage/workspace-save-policy.js";
@@ -30,7 +32,8 @@ import { FIND_ENTRY_FORMAT, parseFindEntries } from "./workspace-shell.js";
 /** The published computer image's user home, which is also the portable workspace. */
 export const COMPUTER_IMAGE_WORKSPACE = "/home/rakazo";
 const WORKSPACE = COMPUTER_IMAGE_WORKSPACE;
-const MAX_FILE_BYTES = 64 * 1024 * 1024;
+const MAX_FILE_BYTES = MAX_WORKSPACE_FILE_BYTES;
+const MAX_LOGGED_OVERSIZED_PATHS = 20;
 /** How long the `timeout` wrapper waits after SIGTERM before it kills the command's process group. */
 export const COMMAND_KILL_AFTER_MS = 5_000;
 const BULK_TRANSFER_TIMEOUT_MS = 30 * 60_000;
@@ -404,16 +407,36 @@ export class ExecComputer {
       [
         "bash",
         "-c",
-        `cd ${shellQuote(WORKSPACE)} && ${workspaceSaveFindCommand()} -printf '%P\\0'`,
+        `cd ${shellQuote(WORKSPACE)} && ${workspaceSaveFindCommand({ maxFileBytes: null })} -printf '${FIND_ENTRY_FORMAT}'`,
       ],
       context,
     );
     if (listing.code !== 0) {
       throw new Error(listing.stderr || "could not list computer workspace");
     }
-    const names = listing.stdout
-      .split("\0")
-      .filter((name) => name && !shouldSkipPortableWorkspaceFile(name));
+    const names: string[] = [];
+    const skippedOversized: string[] = [];
+    for (const entry of parseFindEntries(listing.stdout)) {
+      if (entry.type !== "f" || !entry.path || shouldSkipPortableWorkspaceFile(entry.path))
+        continue;
+      if (entry.size > MAX_FILE_BYTES) {
+        skippedOversized.push(entry.path);
+        continue;
+      }
+      names.push(entry.path);
+    }
+    if (skippedOversized.length > 0) {
+      getLogger().warn("computer.workspace_export_skipped_oversized_files", {
+        "computer.id": computer.id,
+        provider: this.label,
+        maxFileBytes: MAX_FILE_BYTES,
+        count: skippedOversized.length,
+        paths: skippedOversized.slice(0, MAX_LOGGED_OVERSIZED_PATHS),
+        ...(skippedOversized.length > MAX_LOGGED_OVERSIZED_PATHS
+          ? { omittedCount: skippedOversized.length - MAX_LOGGED_OVERSIZED_PATHS }
+          : {}),
+      });
+    }
     if (names.length === 0) return;
     const reader = new TarReader(MAX_FILE_BYTES);
     const list = Buffer.from(names.map((name) => `${name}\0`).join(""));

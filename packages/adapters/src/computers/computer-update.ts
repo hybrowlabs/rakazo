@@ -603,10 +603,18 @@ export async function performComputerUpdate(deps: Deps, updateId: string) {
       .catch(() => controller.abort());
   }, 30_000);
   try {
-    const bot = await deps.prisma.bot.findFirst({
-      where: { id: update.botId, computerId: update.computerId, archivedAt: null },
-      select: { userId: true },
-    });
+    const bot =
+      update.computer.scope === "member"
+        ? update.computer.memberBotId === update.botId
+          ? await deps.prisma.bot.findFirst({
+              where: { id: update.botId, archivedAt: null },
+              select: { userId: true },
+            })
+          : null
+        : await deps.prisma.bot.findFirst({
+            where: { id: update.botId, computerId: update.computerId, archivedAt: null },
+            select: { userId: true },
+          });
     if (!bot) throw new Error("Computer update target is unavailable");
     await replaceComputer(
       deps,
@@ -617,7 +625,7 @@ export async function performComputerUpdate(deps: Deps, updateId: string) {
         traceId: updateId,
         botId: update.botId,
         spaceId: update.computer.spaceId,
-        userId: bot.userId,
+        userId: update.computer.scope === "member" ? update.computer.userId : bot.userId,
         signal: controller.signal,
       },
       "none",
