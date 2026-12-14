@@ -120,6 +120,7 @@ interface AttendeeBotOptions {
   googleMeetUseLogin?: boolean;
   enableVoiceAgent?: boolean;
   webhookUrl?: string;
+  botDisplayName?: string;
 }
 
 interface AttendeeProviderConfig extends AttendeeBotOptions {
@@ -135,7 +136,8 @@ export function buildAttendeeBotConfig(
 ) {
   const voiceAgentEnabled = Boolean(options.enableVoiceAgent && input.mediaUrl);
   const liveVoice = Boolean(voiceAgentEnabled && input.liveVoice);
-  const recordingNotice = "Rakazo is capturing audio to create a meeting transcript.";
+  const noticeActor = options.botDisplayName?.trim() || "Rakazo";
+  const recordingNotice = `${noticeActor} is capturing audio to create a meeting transcript.`;
   const liveNotice =
     " It also processes speech in real time with AI services and may reply aloud when addressed by name.";
   const transcriptionProvider = options.transcriptionProvider ?? "custom_async_v2";
@@ -222,6 +224,7 @@ export class AttendeeMeetingProvider implements MeetingProvider {
         googleMeetUseLogin: this.config.googleMeetUseLogin,
         enableVoiceAgent: this.config.enableVoiceAgent,
         webhookUrl: this.config.webhookUrl,
+        botDisplayName: this.config.botDisplayName,
       }),
     );
     if ([400, 401, 403, 404, 409, 422, 429, 507].includes(response.status)) {
@@ -330,9 +333,14 @@ export class AttendeeMeetingProvider implements MeetingProvider {
       (await this.recordingStartMs(id, signal)) ??
       spoken.reduce((min, item) => Math.min(min, item.timestampMs), Infinity);
     const selfName = options?.selfName?.trim();
+    const botDisplayName = this.config.botDisplayName?.trim();
     return spoken
       .map(({ speaker, timestampMs, text }) => ({
-        speaker: selfName && speaker === `${selfName} · Rakazo` ? selfName : speaker,
+        speaker:
+          selfName &&
+          (speaker === `${selfName} · Rakazo` || (botDisplayName && speaker === botDisplayName))
+            ? selfName
+            : speaker,
         startMs: Math.max(0, timestampMs - recordingStartMs),
         text,
       }))

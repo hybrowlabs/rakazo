@@ -36,3 +36,9 @@ export function configuredMeetingSpaces(provider: MeetingProvider, source = proc
       .filter(Boolean),
   );
 }
+
+/** Optional display name override used when the bot joins a call (e.g. "Hybrowlabs meetings"). */
+export function configuredMeetingBotName(source = process.env): string | undefined {
+  const trimmed = source.MEETING_BOT_NAME?.trim();
+  return trimmed ? trimmed.slice(0, 100) : undefined;
+}

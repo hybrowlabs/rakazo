@@ -1,6 +1,9 @@
 import type { MeetingJoinRequest } from "@rakazo/adapter-kit";
 import { describe, expect, it } from "vitest";
-import { configuredMeetingProviders } from "../../../meetings/meeting-provider.js";
+import {
+  configuredMeetingBotName,
+  configuredMeetingProviders,
+} from "../../../meetings/meeting-provider.js";
 import {
   AttendeeMeetingProvider,
   attendeeAttendance,
@@ -617,5 +620,43 @@ describe("Attendee API lifecycle, transcript, attendance, and deletion", () => {
     });
     const observation = provider.verifyWebhook(signed.raw, signed.headers);
     expect(observation).toMatchObject({ externalId: ATTENDEE_BOT_ID, status: "scheduled" });
+  });
+
+  it("applies MEETING_BOT_NAME to chat disclosure notice and transcript self-speaker normalization", async () => {
+    expect(configuredMeetingBotName({})).toBeUndefined();
+    expect(configuredMeetingBotName({ MEETING_BOT_NAME: "   " })).toBeUndefined();
+    expect(configuredMeetingBotName({ MEETING_BOT_NAME: "  Hybrowlabs meetings  " })).toBe(
+      "Hybrowlabs meetings",
+    );
+    expect(configuredMeetingBotName({ MEETING_BOT_NAME: "x".repeat(120) })).toHaveLength(100);
+
+    const config = buildAttendeeBotConfig(
+      { ...input, botName: "Hybrowlabs meetings" },
+      { botDisplayName: "Hybrowlabs meetings" },
+    );
+    expect(config.bot_name).toBe("Hybrowlabs meetings");
+    expect(config.bot_chat_message.message).toBe(
+      "Hybrowlabs meetings is capturing audio to create a meeting transcript.",
+    );
+
+    const emulator = new AttendeeMeetingEmulator();
+    emulator.transcript = [
+      {
+        speaker_name: "Hybrowlabs meetings",
+        timestamp_ms: 1_000,
+        transcription: { transcript: "Hello everyone." },
+      },
+      {
+        speaker_name: "Chinmay",
+        timestamp_ms: 2_000,
+        transcription: { transcript: "Hi!" },
+      },
+    ];
+    const provider = createProvider(emulator, { botDisplayName: "Hybrowlabs meetings" });
+    const joined = await provider.join({ ...input, botName: "Hybrowlabs meetings" }, signal);
+    const turns = await provider.downloadTranscript(joined.externalId, signal, {
+      selfName: "Rez",
+    });
+    expect(turns.map((turn) => turn.speaker)).toEqual(["Rez", "Chinmay"]);
   });
 });

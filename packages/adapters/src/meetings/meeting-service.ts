@@ -73,6 +73,7 @@ export class MeetingService {
       jobs: JobPublisher;
       events: ThreadEvents;
       spaceIds?: ReadonlySet<string>;
+      botName?: string;
       buildJoin?: (input: MeetingJoinRequest) => Promise<MeetingJoinRequest> | MeetingJoinRequest;
     },
   ) {
@@ -532,7 +533,7 @@ export class MeetingService {
       sessionId: row.id,
       meetingUrl: row.meetingUrl,
       platform: MeetingPlatformSchema.parse(row.platform),
-      botName: meetingBotName(bot.name),
+      botName: meetingBotName(bot.name, this.deps.botName),
       expiresAt: row.expiresAt,
       ...(row.scheduledFor ? { joinAt: row.scheduledFor } : {}),
     };
@@ -672,7 +673,7 @@ export class MeetingService {
             row.recordingId,
             deadlineSignal(ATTENDANCE_DEADLINE, signal),
             {
-              selfName: bot ? meetingBotName(bot.name) : undefined,
+              selfName: bot ? meetingBotName(bot.name, this.deps.botName) : undefined,
             },
           ),
         )
@@ -977,6 +978,8 @@ export async function keepDeletedBotMeetingsCounted(
 }
 
 /** The name the bot shows in a call, so its own seat can be told apart from the people in it. */
-function meetingBotName(name: string) {
+function meetingBotName(name: string, override?: string) {
+  const custom = override?.trim();
+  if (custom) return custom.slice(0, 100);
   return `${name.slice(0, 88)} · Rakazo`;
 }

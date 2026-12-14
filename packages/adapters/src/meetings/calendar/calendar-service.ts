@@ -54,6 +54,7 @@ export interface MeetingCalendarOptions {
   webOrigin: string;
   enabled: (spaceId: string) => boolean;
   oauthStateKey: string;
+  botName?: string;
   buildJoin: (input: MeetingJoinRequest) => MeetingJoinRequest | Promise<MeetingJoinRequest>;
   publish: (owner: Owner) => Promise<void>;
   now?: () => Date;
@@ -446,7 +447,8 @@ export class MeetingCalendarService {
                 sessionId,
                 meetingUrl: link.url,
                 platform: link.platform,
-                botName: `${bot.name.slice(0, 88)} · Rakazo`,
+                botName:
+                  this.options.botName?.trim().slice(0, 100) || `${bot.name.slice(0, 88)} · Rakazo`,
                 expiresAt,
               });
               if ((await selectedCalendarRule(prisma, connectionId, event))?.botId !== bot.id) {
