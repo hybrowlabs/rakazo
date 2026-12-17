@@ -52,10 +52,14 @@ export function reserveBotEmailSend(
         });
         if (!owned) return "recipient";
         if (
-          await tx.botEmailMessage.findUnique({
+          (await tx.botEmailMessage.findUnique({
             where: { botId_key: { botId: send.botId, key: message.key } },
             select: { id: true },
-          })
+          })) ||
+          (await tx.botEmailSend.findFirst({
+            where: { botId: send.botId, requestKey: message.key },
+            select: { id: true },
+          }))
         )
           return "interrupted";
       }
@@ -86,6 +90,8 @@ export function reserveBotEmailSend(
         owner.botEmailDailyLimit,
         send.recipients.length,
         now,
+        undefined,
+        message?.key,
       );
       if (typeof result === "string") return result === "burst" ? "limit" : result;
       if (message) await tx.botEmailMessage.create({ data: message, select: { id: true } });

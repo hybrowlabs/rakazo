@@ -14,6 +14,23 @@ CREATE INDEX "bot_email_messages_internal_scope_idx"
 CREATE INDEX "bot_email_messages_space_revoked_idx"
   ON "bot_email_messages"("spaceId", "internalRevoked");
 
+ALTER TABLE "bot_email_sends" ADD COLUMN "requestKey" TEXT;
+CREATE INDEX "bot_email_sends_botId_requestKey_idx" ON "bot_email_sends"("botId", "requestKey");
+
+-- Drop the sealed approval payload atomically, including on denial, expiry and cancellation.
+-- Plain objects and connector envelopes from older workers are not changed.
+CREATE FUNCTION clear_mail_approval() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  NEW.request := '{}'::jsonb;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER clear_mail_approval BEFORE UPDATE OF status ON "external_effects"
+FOR EACH ROW WHEN (
+  NEW.kind IN ('send_email', 'read_email', 'delete_email', 'claim_email_address')
+  AND NEW.status NOT IN ('intended', 'approved') AND jsonb_typeof(NEW.request) = 'string'
+) EXECUTE FUNCTION clear_mail_approval();
+
 CREATE TABLE "bot_mail_smoke" (
   "id" TEXT NOT NULL,
   "ownerId" TEXT NOT NULL,

@@ -1,7 +1,9 @@
 import { useLingui } from "@lingui/react/macro";
-import { canComposeMail } from "@rakazo/chat-ui/hooks";
+import { canComposeMail, replyReference } from "@rakazo/chat-ui/hooks";
 import type { MailFolderView, MailThreadSummaryDto } from "@rakazo/contracts";
 import { MAIL_FOLDERS } from "@rakazo/contracts";
+import { bestEffort } from "@rakazo/logging/best-effort";
+import * as Clipboard from "expo-clipboard";
 import { Stack, useIsFocused, useRouter } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import {
@@ -21,6 +23,7 @@ import {
   HeaderFilterMenuFallback,
 } from "../../components/native/header-filter-menu";
 import { NativeActionButton } from "../../components/native/native-action-button";
+import { NativeSymbol } from "../../components/native/native-symbol";
 import { EmptyState } from "../../components/ui/empty-state";
 import { LoadFailure } from "../../components/ui/load-failure";
 import { LoadingIndicator } from "../../components/ui/loading-indicator";
@@ -389,28 +392,53 @@ export default function MailScreen() {
               keyboardShouldPersistTaps="handled"
             >
               <Text style={styles.subjectTitle}>{detail.subject || t`(No subject)`}</Text>
-              {detail.messages.map((message) => (
-                <View key={message.id} style={styles.messageCard}>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.senderName} numberOfLines={1}>
-                      {message.fromName || message.fromAddress}
-                    </Text>
-                    <Text style={styles.timestamp}>{formatMailTime(message.receivedAt)}</Text>
-                  </View>
-                  {message.internal ? (
-                    <View>
-                      <Text style={styles.recipients}>{t`Internal`}</Text>
-                      <Text style={styles.recipients} selectable>
-                        {message.fromAddress}
+              {detail.messages.map((message) => {
+                const reference = replyReference(readerMailbox, message);
+                return (
+                  <View key={message.id} style={styles.messageCard}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.senderName} numberOfLines={1}>
+                        {message.fromName || message.fromAddress}
                       </Text>
+                      <Text style={styles.timestamp}>{formatMailTime(message.receivedAt)}</Text>
                     </View>
-                  ) : null}
-                  <Text style={styles.recipients} numberOfLines={1}>
-                    {`${t`To:`} ${message.to.join(", ")}`}
-                  </Text>
-                  <Text style={styles.bodyText}>{message.text}</Text>
-                </View>
-              ))}
+                    {message.internal ? (
+                      <View style={styles.rowBetween}>
+                        <View style={styles.flex}>
+                          <Text style={styles.recipients}>{t`Internal`}</Text>
+                          <Text style={styles.recipients} selectable>
+                            {message.fromAddress}
+                          </Text>
+                        </View>
+                        {reference ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t`Copy reply reference`}
+                            hitSlop={10}
+                            onPress={() =>
+                              void bestEffort(
+                                "copy reply reference",
+                                Clipboard.setStringAsync(reference),
+                              )
+                            }
+                          >
+                            <NativeSymbol
+                              ios="doc.on.doc"
+                              android="copy-outline"
+                              color={native.tertiaryLabel}
+                              size={16}
+                            />
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    ) : null}
+                    <Text style={styles.recipients} numberOfLines={1}>
+                      {`${t`To:`} ${message.to.join(", ")}`}
+                    </Text>
+                    <Text style={styles.bodyText}>{message.text}</Text>
+                  </View>
+                );
+              })}
             </ScrollView>
 
             <MailReplyBar

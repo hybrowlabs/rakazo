@@ -20,6 +20,9 @@ rechecked for each delivery. It does not grant access to chats, files or other t
 The server switch `BOT_INTERNAL_MAIL_ENABLED=true` permits internal sends; it defaults off.
 An operator enrolls an account with `bot-email-policy.js internal <email> <organization-id>`.
 Use `off` instead of the organization ID to stop new sends while retaining readable history.
+Check `bot-email-policy.js internal-status <email> <organization-id>` before and after disabling.
+It reports the server switch, account policy and counts, not addresses. Policy on does not prove
+that any particular pair can send: delivery also checks access, keys and remaining quota.
 Virtual addresses end in `@bots.invalid`; never configure these in DNS or send them through SMTP.
 Existing claimed addresses continue to work locally. Internal mail uses the existing account
 recipient allowance, not a separate quota. Every send and reply costs one slot.
@@ -28,7 +31,8 @@ In owner-private chat, mail tools can read internal mail. Shared chat can send o
 literal `To:`, `Subject:` and `Body:` lines in that order, with a space after each colon. Each
 value occupies one nonempty line, so a multi-line body, or any note the owner adds after the
 `Body:` line, is refused and sends nothing. Write a multi-line message in owner Mail. Replies
-require `In-Reply-To: <local-message-id>` first. Read private messages in owner Mail instead of
+require `In-Reply-To: <local-message-id>` first. Use **Copy reply reference** on an incoming
+internal message to copy that line. Read private messages in owner Mail instead of
 shared chat. Internal tool calls are excluded from retained tool history and transcript replay.
 
 Two limits are accepted. A shared chat that repeats the owner's lines can relay the same message

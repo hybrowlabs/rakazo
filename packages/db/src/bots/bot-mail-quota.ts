@@ -32,11 +32,13 @@ export async function reserveRecipients(
   recipientCount: number,
   now: Date,
   burstLimit?: number,
+  requestKey?: string,
 ) {
   const since = new Date(now.getTime() - 86400000);
-  await tx.botEmailSend.deleteMany({ where: { userId, sentAt: { lt: since } } });
+  // An uncertain SMTP claim must outlive the rolling allowance, but never count twice.
+  await tx.botEmailSend.deleteMany({ where: { userId, sentAt: { lt: since }, requestKey: null } });
   const total = await tx.botEmailSend.aggregate({
-    where: { userId },
+    where: { userId, sentAt: { gte: since } },
     _sum: { recipientCount: true },
   });
   if ((total._sum.recipientCount ?? 0) + recipientCount > limit) return "limit" as const;
@@ -48,7 +50,7 @@ export async function reserveRecipients(
   )
     return "burst" as const;
   return tx.botEmailSend.create({
-    data: { userId, botId, sentAt: now, recipientCount },
+    data: { userId, botId, sentAt: now, recipientCount, requestKey },
     select: { id: true },
   });
 }

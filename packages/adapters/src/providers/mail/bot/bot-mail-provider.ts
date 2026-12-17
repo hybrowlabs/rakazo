@@ -406,7 +406,7 @@ export async function sendBotEmailCore(
       text: input.text,
       headers,
     });
-  } catch (error) {
+  } catch {
     await bestEffort(
       "delete unsent bot email message after delivery error",
       deps.prisma.botEmailMessage.delete({ where: { id: row.id } }),
@@ -414,7 +414,8 @@ export async function sendBotEmailCore(
     return {
       ok: false,
       code: "send_failed",
-      message: `Sending failed (${error instanceof Error ? error.message : String(error)}). It most likely did not go out.`,
+      message:
+        "Sending failed. Delivery is uncertain. Check with the recipient before sending again.",
     };
   }
 

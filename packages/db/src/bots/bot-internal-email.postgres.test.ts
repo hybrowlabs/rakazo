@@ -127,6 +127,101 @@ const ownerUrl = process.env.DATABASE_MIGRATION_URL;
     }
   });
 
+  it("makes a key rotation wait for a delivery that already validated the current version", async () => {
+    const f = await fixture();
+    const pg = await import("pg");
+    const owner = new pg.Client({ connectionString: ownerUrl });
+    await owner.connect();
+    const barrier = 7_431_001;
+    const waiting = async () =>
+      (
+        await owner.query(
+          "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+        )
+      ).rows[0].n as number;
+    const versions = async () =>
+      (
+        await owner.query<{ id: string }>(
+          `SELECT id FROM space_keys WHERE "spaceId" = $1 ORDER BY version`,
+          [f.spaceId],
+        )
+      ).rows;
+    try {
+      const before = await versions();
+      // The trigger stops the delivery's first insert, after it has validated and sealed.
+      await owner.query(
+        `CREATE FUNCTION barrier_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW."botId" = '${f.left.id}' THEN PERFORM pg_advisory_xact_lock(${barrier}); END IF; RETURN NEW; END $$`,
+      );
+      await owner.query(
+        `CREATE TRIGGER barrier_fixture BEFORE INSERT ON bot_email_messages FOR EACH ROW EXECUTE FUNCTION barrier_fixture()`,
+      );
+      await owner.query("SELECT pg_advisory_lock($1)", [barrier]);
+      const delivery = deliverInternalBotEmail(db.prisma, {
+        actorUserId: f.userId,
+        senderSpaceId: f.spaceId,
+        senderBotId: f.left.id,
+        recipient: f.address(f.right.id),
+        inboundDomain: "bots.test",
+        subject: "Check",
+        text: "No action.",
+        idempotencyKey: "rpc:rotation-barrier",
+      });
+      await vi.waitFor(async () => expect(await waiting()).toBe(1));
+
+      let rotated = false;
+      const rotation = db.contentKeys.rotate(f.spaceId).then((key) => {
+        rotated = true;
+        return key;
+      });
+      // The rotation is queued behind the validated delivery, not committed ahead of it.
+      await vi.waitFor(async () => expect(await waiting()).toBe(2));
+      expect(rotated).toBe(false);
+      expect(await versions()).toEqual(before);
+
+      await owner.query("SELECT pg_advisory_unlock($1)", [barrier]);
+      expect(typeof (await delivery)).not.toBe("string");
+      await rotation;
+      const after = await versions();
+      expect(after).toHaveLength(before.length + 1);
+      // Both copies sealed with the version the delivery validated, and charged once.
+      const sealed = await f.system.$queryRaw<{ key: string }[]>`
+        SELECT DISTINCT split_part(text, ':', 2) AS key FROM bot_email_messages
+        WHERE "internalOwnerId" = ${f.userId} AND "spaceId" = ${f.spaceId}`;
+      expect(sealed).toEqual([{ key: before.at(-1)!.id }]);
+      expect(await f.system.botEmailSend.count({ where: { userId: f.userId } })).toBe(1);
+      expect(
+        await f.system.auditEvent.count({
+          where: {
+            organizationId: f.spaceId,
+            action: { in: ["bot_email.internal.sent", "bot_email.internal.received"] },
+          },
+        }),
+      ).toBe(2);
+
+      // The next delivery pins and seals with the new version.
+      const next = await deliverInternalBotEmail(db.prisma, {
+        actorUserId: f.userId,
+        senderSpaceId: f.spaceId,
+        senderBotId: f.right.id,
+        recipient: f.address(f.left.id),
+        inboundDomain: "bots.test",
+        subject: "Check",
+        text: "No action.",
+        idempotencyKey: "rpc:rotation-after",
+      });
+      expect(typeof next).not.toBe("string");
+      const latest = await f.system.$queryRaw<{ key: string }[]>`
+        SELECT DISTINCT split_part(text, ':', 2) AS key FROM bot_email_messages
+        WHERE "botId" = ${f.right.id} AND sent = true`;
+      expect(latest).toEqual([{ key: after.at(-1)!.id }]);
+    } finally {
+      await owner.query("SELECT pg_advisory_unlock_all()").catch(() => undefined);
+      await owner.query("DROP TRIGGER IF EXISTS barrier_fixture ON bot_email_messages");
+      await owner.query("DROP FUNCTION IF EXISTS barrier_fixture()");
+      await owner.end();
+    }
+  });
+
   it("refuses an external claim that names another owner's bot or Space", async () => {
     const f = await fixture();
     const other = await fixture();

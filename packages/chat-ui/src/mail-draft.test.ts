@@ -1,6 +1,6 @@
 import type { MailMailboxDto, SendMailInput } from "@rakazo/contracts";
 import { expect, it } from "vitest";
-import { canComposeMail, canSubmitMail, mailSubmission } from "./mail-draft";
+import { canComposeMail, canSubmitMail, mailSubmission, replyReference } from "./mail-draft";
 
 const virtual: MailMailboxDto = {
   id: "box",
@@ -16,6 +16,16 @@ const draft: SendMailInput = {
   subject: "Check",
   text: "Fixture",
 };
+
+it("gives the local id of an incoming internal message as the reply line, and nothing otherwise", () => {
+  const incoming = { id: "local-1", internal: true, sent: false };
+  expect(replyReference(virtual, incoming)).toBe("In-Reply-To: local-1");
+  expect(replyReference(virtual, { ...incoming, sent: true })).toBeNull();
+  expect(replyReference(virtual, { ...incoming, internal: undefined })).toBeNull();
+  expect(replyReference({ ...virtual, internalCanSend: false }, incoming)).toBeNull();
+  expect(replyReference({ ...virtual, internalCanSend: undefined }, incoming)).toBeNull();
+  expect(replyReference(undefined, incoming)).toBeNull();
+});
 
 it("keeps legacy claimed external mail while failing closed for reserved addresses and history-only mailboxes", () => {
   const claimed = { ...virtual, address: "box@bots.test", internalCanSend: false };

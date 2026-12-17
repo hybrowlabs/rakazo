@@ -1,7 +1,7 @@
 import type { AgentToolCompletion } from "@rakazo/adapter-kit";
 import { redactSecrets } from "@rakazo/core";
 import type { ThreadEvents } from "@rakazo/db";
-import { RunHistoryWriteError } from "@rakazo/db";
+import { MAIL_TOOL, RunHistoryWriteError } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { isToolPauseResult } from "../../approvals/approval-effect.js";
 import { sanitizeConnectorError } from "../../integrations/connector-safety.js";
@@ -10,7 +10,7 @@ import { refusalCode } from "./tool-refusal.js";
 import { isFailedToolResult, toolResultError } from "./tool-result-error.js";
 
 /** Tools whose results or errors may carry secret values or their names are not kept or logged. */
-export const MAIL_TOOL = /^(?:read_email|send_email|delete_email|claim_email_address)$/;
+export { MAIL_TOOL };
 export function mailCall(name: string, args: unknown): boolean {
   if (MAIL_TOOL.test(name)) return true;
   if (name !== "use_tool") return false;

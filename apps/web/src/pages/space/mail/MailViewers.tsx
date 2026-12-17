@@ -3,6 +3,7 @@ import {
   canComposeMail,
   canSubmitMail,
   mailSubmission,
+  replyReference,
   useMailReply,
   virtualMailbox,
 } from "@rakazo/chat-ui/hooks";
@@ -45,6 +46,7 @@ import {
 } from "lucide-react";
 import type { RefObject } from "react";
 import { useEffect, useState } from "react";
+import { CopyButton } from "../../../components/CopyButton";
 import { IconTooltip } from "../../../components/IconTooltip";
 import { WindowChrome } from "../../../components/WindowChrome";
 import { desktopBridge } from "../../../lib/platform/desktop";
@@ -275,9 +277,20 @@ export function ThreadViewer({
                   </p>
                 ) : null}
               </div>
-              <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
-                {formatMailTimestamp(message.receivedAt)}
-              </span>
+              <div className="flex shrink-0 items-center gap-1">
+                {replyReference(mailbox, message) ? (
+                  <CopyButton
+                    iconOnly
+                    size="icon-xs"
+                    text={replyReference(mailbox, message)!}
+                    label={t`Copy reply reference`}
+                    className="text-muted-foreground"
+                  />
+                ) : null}
+                <span className="text-caption tabular-nums text-muted-foreground">
+                  {formatMailTimestamp(message.receivedAt)}
+                </span>
+              </div>
             </div>
             <EmailBodyFrame text={message.text} title={message.subject || t`Email message`} />
             {message.attachments.length > 0 ? (
@@ -476,7 +489,15 @@ export function ComposeMailDialog({
               type="button"
               variant="secondary"
               disabled={sendSave.pending}
-              onClick={() => onOpenChange(false)}
+              onClick={() => {
+                // Cancel throws the draft away. Closing any other way keeps it.
+                setToRaw("");
+                setCcRaw("");
+                setSubject("");
+                setText("");
+                sendSave.reset();
+                onOpenChange(false);
+              }}
             >
               <Trans>Cancel</Trans>
             </Button>

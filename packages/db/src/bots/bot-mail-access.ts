@@ -7,6 +7,62 @@ type Tx = Prisma.TransactionClient;
 /** The guarded reader stays available in a send-disabled rollback. */
 export const internalDeliveryEnabled = () => process.env.BOT_INTERNAL_MAIL_ENABLED === "true";
 
+/** Operator readback for a specified scope, even after disabling the account. Never list addresses. */
+export async function internalMailStatus(tx: Tx, userId: string, organizationId: string) {
+  const account = await tx.user.findUniqueOrThrow({
+    where: { id: userId },
+    select: {
+      botEmailInternalOrgId: true,
+      botEmailLocalOnly: true,
+      botEmailDailyLimit: true,
+      emailVerified: true,
+      deactivatedAt: true,
+    },
+  });
+  const scope = {
+    userId,
+    archivedAt: null,
+    space: {
+      organizationId,
+      pausedAt: null,
+      deletingAt: null,
+      memberships: { some: { userId, role: "owner", member: { role: "owner" } } },
+    },
+  };
+  const active = await tx.bot.count({ where: scope });
+  const addressed = await tx.bot.count({
+    where: {
+      ...scope,
+      OR: [{ internalMailName: { not: null } }, { emailAddress: { isNot: null } }],
+    },
+  });
+  const retainedCopies = await tx.botEmailMessage.count({
+    where: {
+      internalOwnerId: userId,
+      internalOrgId: organizationId,
+      internalRevoked: false,
+      bot: scope,
+    },
+  });
+  const serverEnabled = internalDeliveryEnabled();
+  const enrolled = account.botEmailInternalOrgId === organizationId;
+  return {
+    serverEnabled,
+    enrolled,
+    localOnly: account.botEmailLocalOnly,
+    active,
+    addressed,
+    retainedCopies,
+    sendingPolicyEnabled:
+      serverEnabled &&
+      enrolled &&
+      account.botEmailLocalOnly &&
+      account.emailVerified &&
+      !account.deactivatedAt &&
+      account.botEmailDailyLimit > 0,
+  };
+}
+
 /** The original owner keeps local history after disabling new deliveries. */
 export async function mailAccess(db: Pick<Tx, "spaceMember" | "user">, actor: Actor) {
   const membership = await db.spaceMember.findFirst({

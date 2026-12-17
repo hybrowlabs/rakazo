@@ -27,7 +27,7 @@ import {
 import { normalizedHttpUrl, urlSite } from "@rakazo/core/egress";
 import { approvalEffectKey, toolEffectIdempotencyKey } from "@rakazo/core/node/approval-effect-key";
 import type { Prisma } from "@rakazo/db";
-import { readJsonColumn, runSecretKind } from "@rakazo/db";
+import { MAIL_TOOL, readJsonColumn, runSecretKind } from "@rakazo/db";
 import { z } from "zod";
 import type { ApprovalCardOptions } from "../../approvals/approval-ask.js";
 import {
@@ -831,6 +831,13 @@ function blockingRuleSuffix(resolved: ReturnType<typeof resolveActionApprovalFor
   return ` by the saved ${labels.length === 1 ? "rule" : "rules"} ${labels.join(", ")}`;
 }
 
+/** A replay needs to know whether mail went out, never what it said or whom it reached. */
+function minimalMailOutcome(result: unknown) {
+  if (result && typeof result === "object" && "sent" in result && result.sent === true)
+    return { sent: true };
+  return { duplicate: true };
+}
+
 function createToolCall(
   ctx: RunContext,
   fields: Omit<ToolCall, "claimedEffect" | "persistEffectResult" | "finish" | "claimOrReturn">,
@@ -846,7 +853,7 @@ function createToolCall(
             tx ?? deps.prisma,
             applied.effect.id,
             call.claimedEffect ? "executing" : "intended",
-            result,
+            MAIL_TOOL.test(name) ? minimalMailOutcome(result) : result,
           )
         : Promise.resolve(true),
     finish: async (result) =>

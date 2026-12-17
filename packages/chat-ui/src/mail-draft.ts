@@ -13,6 +13,20 @@ export function canComposeMail(mailbox: MailMailboxDto | undefined) {
   return !!mailbox && (!virtualMailbox(mailbox) || mailbox.internalCanSend === true);
 }
 
+/**
+ * The first line a reply sent from a shared chat needs: the local id of an incoming internal
+ * message the owner can send from. Only the owner's own mailbox shows it, and only while sending
+ * is on. It is not the message's email header and not the peer's id.
+ */
+export function replyReference(
+  mailbox: MailMailboxDto | undefined,
+  message: Pick<MailThreadDetailDto["messages"][number], "id" | "internal" | "sent">,
+) {
+  return mailbox?.internalCanSend === true && message.internal && !message.sent
+    ? `In-Reply-To: ${message.id}`
+    : null;
+}
+
 /** A claimed address still has its ordinary external route when internal delivery is off. */
 export function canSubmitMail(mailbox: MailMailboxDto | undefined, draft: SendMailInput) {
   if (

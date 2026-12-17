@@ -879,14 +879,16 @@ export function MailPage() {
         </div>
       )}
 
-      {composing && composing === activeMailboxId && canCompose ? (
+      {activeMailboxId && canCompose ? (
+        // Kept while this mailbox can send, so closing by mistake keeps the draft and its retry key.
         <ComposeMailDialog
-          open
+          key={activeMailboxId}
+          open={composing === activeMailboxId}
           onOpenChange={(open) => {
             if (!open) setComposing(null);
           }}
           mailboxes={mailboxes}
-          defaultMailboxId={composing}
+          defaultMailboxId={activeMailboxId}
           onSent={() => {
             setComposing(null);
             invalidateMail();

@@ -2,6 +2,7 @@ export {
   canComposeMail,
   canSubmitMail,
   mailSubmission,
+  replyReference,
   useMailReply,
   virtualMailbox,
 } from "./mail-draft.js";

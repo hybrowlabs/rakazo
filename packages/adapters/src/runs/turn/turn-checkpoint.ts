@@ -5,10 +5,13 @@ import { TRANSCRIPT_RESULT_OMITTED } from "../../meetings/meeting-chat.prompt.js
 import { READ_MEETING_TRANSCRIPT } from "../../meetings/meeting-chat.tool-definition.js";
 import {
   expireToolResultNotice,
+  MAIL_RESULT_OMITTED,
   TOOL_RESULT_UNAVAILABLE,
 } from "../../runtime/context/tool-result-recovery.prompt.js";
 import { READ_TOOL_RESULT } from "../../runtime/context/tool-result-recovery.tool-definition.js";
 import { withoutThinkingFrom } from "../../runtime/thinking-signatures.js";
+import { mailReplayArgs } from "../lifecycle/mail-replay.js";
+import { MAIL_TOOL, mailCall } from "./tool-completion-audit.js";
 
 export interface TurnModelSelection {
   provider: string;
@@ -58,12 +61,56 @@ export interface TurnCheckpoint {
 export function serializeTurnCheckpoint(checkpoint: TurnCheckpoint): string {
   return JSON.stringify({
     ...checkpoint,
-    messages: checkpoint.messages.map(withoutSavedToolEvidence),
+    messages: checkpoint.messages.map(savedMessageFilter()),
   });
 }
 
+/**
+ * A saved turn keeps no mail the bot read or wrote. Mail access can change while a turn waits, so a
+ * resumed turn reads it again. Pending mail calls retain only their tool name and wire identity.
+ * Match results to calls in transcript order, as wire IDs may repeat.
+ */
+export function savedMessageFilter() {
+  const calls = new Map<string, boolean>();
+  return <T extends AgentMessage>(message: T): T => {
+    if (message.role === "assistant") {
+      const content = message.content.map((part) => {
+        if (part.type !== "toolCall") return part;
+        const mail = mailCall(part.name, part.arguments);
+        calls.set(part.id, mail);
+        if (!mail) return part;
+        const target = part.name === "use_tool" && part.arguments?.name;
+        return {
+          ...part,
+          argumentsError: undefined,
+          arguments:
+            typeof target === "string"
+              ? { name: target, arguments: mailReplayArgs(target) }
+              : mailReplayArgs(part.name),
+        };
+      });
+      return { ...message, content };
+    }
+    if (message.role === "toolResult") {
+      const mail = calls.get(message.toolCallId);
+      calls.delete(message.toolCallId);
+      if (
+        mail ||
+        MAIL_TOOL.test(message.toolName) ||
+        (mail === undefined && message.toolName === "use_tool")
+      )
+        return {
+          ...message,
+          content: [{ type: "text", text: MAIL_RESULT_OMITTED }],
+          details: undefined,
+        };
+    }
+    return withoutSavedToolEvidence(message);
+  };
+}
+
 /** Keep the wire result paired with its call without saving the evidence the tool read. */
-export function withoutSavedToolEvidence<T extends AgentMessage>(message: T): T {
+function withoutSavedToolEvidence<T extends AgentMessage>(message: T): T {
   if (message.role !== "toolResult") return message;
   const note =
     message.toolName === READ_MEETING_TRANSCRIPT
@@ -112,7 +159,7 @@ export function restoreTurnCheckpoint(
   ) {
     throw new Error("Unsupported turn checkpoint");
   }
-  const messages = checkpoint.messages.map(withoutSavedToolEvidence);
+  const messages = checkpoint.messages.map(savedMessageFilter());
   while (messages.at(-1)?.role === "assistant") {
     const tail = messages.at(-1)!;
     if (tail.role !== "assistant" || (tail.stopReason !== "aborted" && tail.stopReason !== "error"))

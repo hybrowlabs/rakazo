@@ -2228,8 +2228,12 @@ model BotEmailSend {
   /// Envelope recipients reserved before delivery, including failed attempts. Legacy writers
   /// omit the count and are conservatively charged the maximum envelope size.
   recipientCount Int @default(10)
+  /// The external send's request key. It outlives a failed SMTP call, so a retry that now takes
+  /// the local route sees an attempt that may already have gone out.
+  requestKey String?
 
   @@index([userId, sentAt])
+  @@index([botId, requestKey])
   @@map("bot_email_sends")
 }
 

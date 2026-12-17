@@ -8,6 +8,7 @@ import { JsonObject, readJsonColumn } from "../database/json-column.js";
 import { createRowId } from "../database/row-id.js";
 import { currentDbContext, runAsSystem } from "../database/row-security.js";
 import { contentEncryptionOf } from "../encryption/content-encryption.js";
+import { spaceKeyLockName } from "../encryption/content-keys.js";
 import { crossSpaceCommunicationAllowed } from "../spaces/cross-space-communication.js";
 import type { MailRun } from "./bot-mail-access.js";
 import { authorizeMailRun, internalDeliveryEnabled } from "./bot-mail-access.js";
@@ -558,6 +559,9 @@ async function deliver(
                   )
                     return "recipient";
                   for (const space of spaces) {
+                    // Held to the end of this transaction: a rotation waits, then the next
+                    // delivery sees its version and retries with it.
+                    await tx.$queryRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(${spaceKeyLockName(space.id)}, 0))::text AS "lock"`;
                     const [latest] = await tx.$queryRaw<
                       { id: string }[]
                     >`SELECT id FROM space_keys WHERE "spaceId"=${space.id} ORDER BY version DESC LIMIT 1 FOR SHARE`;
@@ -572,14 +576,24 @@ async function deliver(
                     ? `${sender.emailAddress.name}@${input.inboundDomain}`
                     : `${sender.internalMailName}@${INTERNAL_MAIL_DOMAIN}`;
                   const key = `int-s:${input.idempotencyKey}`;
-                  // An external attempt made before enrollment still owns the original request.
+                  // An external attempt made before enrollment still owns the original request,
+                  // whether its Sent item exists or only the quota record of a failed SMTP call
+                  // that may have gone out.
                   const routeKey = /^(?:rpc|tool):(.+)$/.exec(input.idempotencyKey)?.[1];
+                  const external = routeKey && {
+                    botId: input.senderBotId,
+                    key: `sent:${routeKey}`,
+                  };
                   if (
-                    routeKey &&
-                    (await tx.botEmailMessage.findUnique({
-                      where: { botId_key: { botId: input.senderBotId, key: `sent:${routeKey}` } },
+                    external &&
+                    ((await tx.botEmailMessage.findUnique({
+                      where: { botId_key: external },
                       select: { id: true },
-                    }))
+                    })) ||
+                      (await tx.botEmailSend.findFirst({
+                        where: { botId: external.botId, requestKey: external.key },
+                        select: { id: true },
+                      })))
                   )
                     return "conflict";
                   const scope = {

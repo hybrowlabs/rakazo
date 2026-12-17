@@ -19,7 +19,12 @@ dbTests("operator bot email policy command", { timeout: 120_000 }, () => {
   });
   const command = (...args: string[]) =>
     run(process.execPath, ["--import", "tsx", "apps/api/src/cli/bot-email-policy.ts", ...args], {
-      env: process.env,
+      env: {
+        ...process.env,
+        INBOUND_EMAIL_DOMAIN: "bots.test",
+        INBOUND_EMAIL_SECRET: randomUUID(),
+        BOT_INTERNAL_MAIL_ENABLED: "true",
+      },
     });
 
   it("prunes executable diagnostics with no arguments and returns only a count", async () => {
@@ -106,7 +111,19 @@ dbTests("operator bot email policy command", { timeout: 120_000 }, () => {
       expect((await command("internal", email, spaceId)).stdout).not.toContain(
         first.internalMailName!,
       );
-      await command("internal", email, "off");
+      expect((await command("internal", email, "off")).stdout).toContain(
+        "Internal mail: off; active: 1; addressed: 1",
+      );
+      const status = await command("internal-status", email, spaceId);
+      expect(JSON.parse(status.stdout)).toEqual({
+        serverEnabled: true,
+        enrolled: false,
+        sendingPolicyEnabled: false,
+        localOnly: true,
+        active: 1,
+        addressed: 1,
+        retainedCopies: 0,
+      });
       expect(await prisma.user.findUnique({ where: { id: userId } })).toMatchObject({
         botEmailInternalOrgId: null,
         botEmailLocalOnly: true,

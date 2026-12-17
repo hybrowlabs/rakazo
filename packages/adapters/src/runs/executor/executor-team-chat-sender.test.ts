@@ -60,6 +60,8 @@ async function teamChatRun(input: {
   attachment?: boolean;
   /** The waking message's stored blocks, for a row that holds more than blocks. */
   sourceBlocks?: unknown;
+  /** The tool whose result an earlier owner reply saved for its later turns. */
+  historyTool?: string;
 }) {
   const [waking, ...batched] = input.senders.map((sender, index) => ({
     id: `external-${index}`,
@@ -205,7 +207,7 @@ async function teamChatRun(input: {
               toolHistory: JSON.stringify({
                 steps: [
                   {
-                    tool: "read_email",
+                    tool: input.historyTool ?? "list_calendar_events",
                     calls: [{ arguments: "{}", result: OWNER_TOOL_RESULT }],
                   },
                 ],
@@ -454,6 +456,16 @@ describe("team chat runs from the owner", () => {
     expect(result.sawOwnerToolResult).toBe(true);
     expect(result.toldNonOwner).toBe(false);
     for (const tool of ownerOnlyTools) expect(result.tools).toContain(tool);
+  });
+
+  it("does not replay a mail tool's saved result, even to the owner", async () => {
+    const result = await teamChatRun({
+      senders: [{ senderId: "T1:U-OWNER" }, { senderId: "T1:U-OWNER" }],
+      ownerAddress: "T1:U-OWNER",
+      historyTool: "read_email",
+    });
+    expect(result.sawOwnerState).toBe(true);
+    expect(result.sawOwnerToolResult).toBe(false);
   });
 });
 

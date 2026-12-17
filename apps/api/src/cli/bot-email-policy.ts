@@ -1,8 +1,9 @@
-// Operator-only: bot-email-policy.js status <email> | internal <email> <organization-id|off> | limit <email> <0..1000> | replies <email> on|off | allow|deny <email> <recipient>
+// Operator-only: bot-email-policy.js status <email> | internal-status <email> <organization-id> | internal <email> <organization-id|off> | limit <email> <0..1000> | replies <email> on|off | allow|deny <email> <recipient>
 import { contentKeyProviderFromEnv, unwrapEnvFromKeyManager } from "@rakazo/adapters";
 import { BotEmailRecipientSchema } from "@rakazo/contracts";
 import {
   createDb,
+  internalMailStatus,
   pruneInternalMailSmokes,
   registerInternalMailSmoke,
   runAsSystem,
@@ -24,7 +25,7 @@ if (
       extra.length === 5 &&
       /^[a-f0-9]{64}$/.test(extra[0]!) &&
       /^[a-zA-Z0-9_-]{8,128}$/.test(extra[1]!)) ||
-    (action === "internal" && Boolean(value?.trim())) ||
+    ((action === "internal" || action === "internal-status") && Boolean(value?.trim())) ||
     (action === "status" && value === undefined) ||
     (action === "limit" && /^(?:0|[1-9]\d{0,3})$/.test(value ?? "") && Number(value) <= 1000) ||
     (action === "replies" && (value === "on" || value === "off")) ||
@@ -32,7 +33,7 @@ if (
   )
 ) {
   process.stderr.write(
-    "Usage: bot-email-policy.js status <email> | internal <email> <organization-id|off> | limit <email> <0..1000> | replies <email> on|off | allow|deny <email> <recipient>\n",
+    "Usage: bot-email-policy.js status <email> | internal-status <email> <organization-id> | internal <email> <organization-id|off> | limit <email> <0..1000> | replies <email> on|off | allow|deny <email> <recipient>\n",
   );
   process.exit(2);
 }
@@ -81,6 +82,8 @@ try {
         });
         if (matches.length !== 1) throw new Error("No single account has that email");
         const userId = matches[0]!.id;
+        if (action === "internal-status")
+          return `${JSON.stringify(await internalMailStatus(tx, userId, value!.trim()))}\n`;
         await tx.$queryRaw`SELECT id FROM "user" WHERE id=${userId} FOR NO KEY UPDATE`;
         const select = {
           botEmailDailyLimit: true,
@@ -101,8 +104,7 @@ try {
           });
           if (!account.emailVerified || account.deactivatedAt)
             throw new Error("A verified active account is required");
-          let active = 0;
-          let addressed = 0;
+          const scope = org ?? account.botEmailInternalOrgId;
           if (org) {
             const member =
               await tx.$queryRaw`SELECT id FROM member WHERE "organizationId"=${org} AND "userId"=${userId} AND role='owner' FOR SHARE`;
@@ -121,16 +123,15 @@ try {
               throw new Error("Internal mail enrollment supports up to 50 bots");
             for (const bot of bots) {
               if (bot.archivedAt) continue;
-              active++;
               if (!bot.internalMailName)
                 await tx.$executeRaw`UPDATE bots SET "internalMailName"=bot_internal_mail_name() WHERE id=${bot.id} AND "internalMailName" IS NULL`;
-              addressed++;
             }
           }
           await tx.user.update({
             where: { id: userId },
             data: { botEmailInternalOrgId: org, ...(org ? { botEmailLocalOnly: true } : {}) },
           });
+          const report = scope ? await internalMailStatus(tx, userId, scope) : null;
           await tx.securityEvent.create({
             data: {
               type: "bot_email.internal.policy",
@@ -138,13 +139,13 @@ try {
               metadata: {
                 by: "operator",
                 enabled: Boolean(org),
-                active,
-                addressed,
+                ...(report && { active: report.active, addressed: report.addressed }),
                 changed: account.botEmailInternalOrgId !== org,
               },
             },
           });
-          return `Internal mail: ${org ? "on" : "off"}; active: ${active}; addressed: ${addressed}\n`;
+          if (!report) return "Internal mail: off; no prior scope\n";
+          return `Internal mail: ${org ? "on" : "off"}; active: ${report.active}; addressed: ${report.addressed}\n`;
         }
         const policy =
           action === "status"

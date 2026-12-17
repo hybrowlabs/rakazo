@@ -642,6 +642,7 @@ describe("send_email", () => {
       })),
     ];
     const botEmailSend = {
+      findFirst: async () => null,
       deleteMany: async () => ({ count: 0 }),
       aggregate: async () => ({
         _sum: { recipientCount: sends.reduce((total, row) => total + row.recipientCount, 0) },
@@ -824,7 +825,8 @@ describe("send_email", () => {
 
     const failing = sendRun({ fail: true });
     expect(await failing.call({ to: ["a@shop.test"], subject: "Hi", text: "Hello" })).toEqual({
-      error: "Sending failed (domain not verified). It most likely did not go out.",
+      error:
+        "Sending failed. Delivery is uncertain. Check with the recipient before sending again.",
     });
     expect(failing.saved).toEqual([]);
     expect(failing.sends).toEqual([{ id: "send-1", botId: "bot-1", recipientCount: 1 }]);

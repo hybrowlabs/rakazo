@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { approvalEffectKey } from "@rakazo/core/node/approval-effect-key";
 import { deferred } from "@rakazo/core/test-async";
 import type { PrismaClient } from "@rakazo/db";
 import {
@@ -7,12 +8,20 @@ import {
   contentEncryptionOf,
   createDb,
   deliverInternalBotEmail,
+  internalMailStatus,
   LocalKeyProvider,
   removeSpaceMember,
   runAsTenant,
 } from "@rakazo/db";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadApprovedEffects, recordEffect } from "../../../runs/lifecycle/run-effects.js";
+import { gateToolCall } from "../../../runs/tools/run-tool-gate.js";
+import { resolveToolRequest } from "../../../runs/tools/run-tool-request.js";
 import { emailTools } from "../../../runs/tools/run-tools-email.js";
+import {
+  restoreTurnCheckpoint,
+  serializeTurnCheckpoint,
+} from "../../../runs/turn/turn-checkpoint.js";
 import { BotMailProvider, resolveInboundThread } from "./index.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -335,6 +344,69 @@ describePostgres("BotMailProvider & mail schema (PostgreSQL)", () => {
       finish.resolve();
       await first;
     }
+  });
+
+  it("does not deliver locally a request whose SMTP outcome was uncertain", async () => {
+    const actor = await signup("uncertain");
+    const { bot } = await createBotWithEmail(actor, "External");
+    const peer = await createBotWithEmail(actor, "Peer");
+    await system.user.update({
+      where: { id: actor.userId },
+      data: { botEmailAllowedRecipients: [peer.address] },
+    });
+    const provider = new BotMailProvider({
+      prisma,
+      inboundEmailDomain: DOMAIN,
+      email: {
+        send: async () => {
+          throw new Error("connection reset after the message was handed over");
+        },
+      } as never,
+    });
+    const draft = {
+      mailboxId: bot.id,
+      to: [peer.address],
+      subject: "Check",
+      text: "Fixture",
+      idempotencyKey: crypto.randomUUID(),
+    };
+    await expect(runAsTenant(actor, () => provider.send(actor, draft))).rejects.toThrow(
+      /Sending failed/,
+    );
+    await expect(runAsTenant(actor, () => provider.send(actor, draft))).rejects.toThrow(
+      /earlier attempt/i,
+    );
+    // The failed call leaves no Sent item, but its quota record keeps the request key.
+    expect(await system.botEmailMessage.count({ where: { botId: bot.id } })).toBe(0);
+    expect(
+      await system.botEmailSend.count({
+        where: { userId: actor.userId, requestKey: `sent:${draft.idempotencyKey}` },
+      }),
+    ).toBe(1);
+
+    await db.contentKeys.current(actor.spaceId);
+    await system.user.update({
+      where: { id: actor.userId },
+      data: { botEmailLocalOnly: true, botEmailInternalOrgId: actor.spaceId },
+    });
+    await expect(runAsTenant(actor, () => provider.send(actor, draft))).rejects.toThrow(
+      /earlier attempt/i,
+    );
+    expect(await system.botEmailSend.count({ where: { userId: actor.userId } })).toBe(1);
+    expect(await system.botEmailMessage.count({ where: { botId: peer.bot.id } })).toBe(0);
+    // Advance past quota expiry and force pruning with a different successful delivery.
+    await system.botEmailSend.updateMany({
+      where: { userId: actor.userId },
+      data: { sentAt: new Date(0) },
+    });
+    await system.user.update({ where: { id: actor.userId }, data: { botEmailDailyLimit: 1 } });
+    await runAsTenant(actor, () =>
+      provider.send(actor, { ...draft, idempotencyKey: crypto.randomUUID() }),
+    );
+    await expect(runAsTenant(actor, () => provider.send(actor, draft))).rejects.toThrow(
+      /earlier attempt/i,
+    );
+    expect(await system.botEmailMessage.count({ where: { botId: peer.bot.id } })).toBe(1);
   });
 
   it.each(["rpc", "tool"])(
@@ -828,6 +900,41 @@ describePostgres("BotMailProvider & mail schema (PostgreSQL)", () => {
     expect(await invoke("read_email", {})).toMatchObject({ emails: [] });
     const sent = await system.botEmailMessage.findFirstOrThrow({ where: { botId: bot.id } });
     expect(await invoke("read_email", { id: sent.id })).toHaveProperty("error");
+    // The owner's copied reference must identify the local Inbox copy, never its peer's Sent row.
+    const back = await deliverInternalBotEmail(prisma, {
+      actorUserId: actor.userId,
+      senderSpaceId: actor.spaceId,
+      senderBotId: peer.bot.id,
+      inboundDomain: DOMAIN,
+      recipient: sent.fromAddress,
+      subject: "Question",
+      text: "Private question",
+      idempotencyKey: "rpc:question",
+    });
+    expect(back).toMatchObject({ replayed: false });
+    const incoming = await system.botEmailMessage.findFirstOrThrow({
+      where: { botId: bot.id, sent: false },
+    });
+    await system.message.update({
+      where: { id: source.id },
+      data: {
+        blocks: [
+          {
+            kind: "text",
+            text: `In-Reply-To: ${incoming.id}\nTo: ${peer.address}\nSubject: Status\nBody: Approved`,
+          },
+        ],
+      },
+    });
+    expect(
+      await invoke("send_email", { ...draft, inReplyTo: incoming.key.slice(6) }),
+    ).toHaveProperty("error");
+    expect(await invoke("send_email", { ...draft, inReplyTo: incoming.id })).toEqual({
+      sent: true,
+    });
+    expect(
+      await system.botEmailMessage.count({ where: { botId: bot.id, threadId: incoming.threadId } }),
+    ).toBe(2);
     await system.bot.update({ where: { id: bot.id }, data: { conversationMode: "private" } });
     ctx.thread = await system.thread.update({
       where: { id: thread.id },
@@ -838,7 +945,92 @@ describePostgres("BotMailProvider & mail schema (PostgreSQL)", () => {
       untrusted: true,
       email: { internal: true, text: "Approved" },
     });
+    // Use the same request resolver and effect gate the executor uses, not the direct handler.
+    const gated = (name: string, args: Record<string, unknown>) =>
+      runAsTenant(actor, async () => {
+        const context = {
+          ...ctx,
+          runId: run.id,
+          deps: { ...ctx.deps, events: { append: async () => undefined } },
+          context: { signal: new AbortController().signal },
+          source: { ownerStartedRun: true },
+          tools: {
+            connector: new Map(),
+            connectedPlugins: [],
+            approvedReplays: (await loadApprovedEffects(ctx.deps, run)).approvedEffectReplays,
+          },
+          state: {
+            tainted: false,
+            effects: { consumedIds: new Set(), counts: new Map(), occurrences: [] },
+          },
+          trust: {
+            loadApprovalRules: async () => [],
+            loadAutoReviewPreference: async () => ({ enabled: false, skipApprovals: true }),
+          },
+        } as never;
+        const request = await resolveToolRequest(context, name, args, `call-${name}`);
+        if ("error" in request) throw new Error(request.error);
+        const gate = await gateToolCall(context, request, undefined);
+        return "call" in gate ? emailTools[name]!(context, gate.call) : gate.result;
+      });
+    const privateDraft = { ...draft, text: "PRIVATE-MAIL-MARKER" };
+    const key = approvalEffectKey(run.id, "send_email", privateDraft);
+    const pending = await runAsTenant(actor, () =>
+      recordEffect(ctx.deps as never, run, "send_email", key, privateDraft),
+    );
+    expect(JSON.stringify(pending.effect)).not.toContain(privateDraft.text);
+    await system.externalEffect.update({
+      where: { id: pending.effect.id },
+      data: { status: "approved" },
+    });
+    // Resume with the empty wire arguments; only the approved queue can supply the actual payload.
+    const delivery = await gated("send_email", { to: [], text: "" });
+    expect(delivery).toMatchObject({ sent: true });
+    const readArgs = { id: (delivery as { id: string }).id };
+    const result = await gated("read_email", readArgs);
+    expect(result).toMatchObject({ email: { text: privateDraft.text } });
+    const checkpoint = serializeTurnCheckpoint({
+      version: 1,
+      provider: "fixture",
+      model: "test",
+      systemPrompt: "Test",
+      pendingToolCallId: "pause",
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            { type: "toolCall", id: "send", name: "send_email", arguments: privateDraft },
+            { type: "toolCall", id: "read", name: "read_email", arguments: readArgs },
+            { type: "toolCall", id: "pause", name: "ask_user", arguments: {} },
+          ],
+        },
+        ...[delivery, result].map((details, i) => ({
+          role: "toolResult",
+          toolName: i ? "read_email" : "send_email",
+          toolCallId: i ? "read" : "send",
+          details,
+          content: [{ type: "text", text: JSON.stringify(details) }],
+        })),
+      ] as never,
+    });
+    expect(checkpoint).not.toContain(privateDraft.text);
+    const effects = await system.externalEffect.findMany({ where: { runId: run.id } });
+    expect(effects).toContainEqual(
+      expect.objectContaining({
+        kind: "send_email",
+        status: "completed",
+        request: {},
+        result: { sent: true },
+      }),
+    );
+    expect(JSON.stringify(effects)).not.toContain(privateDraft.text);
     await system.run.update({ where: { id: run.id }, data: { trigger: "webhook" } });
+    const resumed = restoreTurnCheckpoint(checkpoint, { provider: "fixture", id: "test" });
+    expect(JSON.stringify(resumed)).not.toContain(privateDraft.text);
+    expect(await gated("read_email", readArgs)).toHaveProperty("error");
+    expect(await gated("send_email", privateDraft)).toEqual({ sent: true });
+    expect(await system.botEmailSend.count({ where: { userId: actor.userId } })).toBe(4);
+    expect(await system.botEmailMessage.count({ where: stored })).toBe(4);
     expect(await invoke("read_email", { id: sent.id })).toHaveProperty("error");
     expect(await invoke("send_email", draft)).toHaveProperty("error");
   });
@@ -1005,7 +1197,21 @@ describePostgres("BotMailProvider & mail schema (PostgreSQL)", () => {
       }),
     ).toMatchObject({ recipientBotId: sibling.bot.id });
     expect(await system.botEmailSend.count({ where: { userId: owner.userId } })).toBe(3);
+    const status = () =>
+      system.$transaction((tx) => internalMailStatus(tx, owner.userId, home.organizationId));
+    const before = await status();
+    expect(before).toMatchObject({
+      serverEnabled: true,
+      enrolled: true,
+      sendingPolicyEnabled: true,
+      retainedCopies: 6,
+    });
     vi.stubEnv("BOT_INTERNAL_MAIL_ENABLED", undefined);
+    expect(await status()).toEqual({
+      ...before,
+      serverEnabled: false,
+      sendingPolicyEnabled: false,
+    });
     expect(await deliverInternalBotEmail(prisma, { ...input, idempotencyKey: "rpc:off" })).toBe(
       "disabled",
     );
@@ -1020,6 +1226,7 @@ describePostgres("BotMailProvider & mail schema (PostgreSQL)", () => {
       where: { id: owner.userId },
       data: { botEmailInternalOrgId: null },
     });
+    expect(await status()).toEqual({ ...before, enrolled: false, sendingPolicyEnabled: false });
     expect(await runAsTenant(peer, () => provider.listMailboxes(peer))).toMatchObject([
       { id: right.id, internalCanSend: false },
     ]);

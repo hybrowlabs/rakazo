@@ -8,7 +8,13 @@ import {
   stableJsonValue,
 } from "@rakazo/core/node/approval-effect-key";
 import type { Prisma } from "@rakazo/db";
-import { assertRunCanWriteHistory, RUN_TURN_CHECKPOINT_KIND } from "@rakazo/db";
+import {
+  assertRunCanWriteHistory,
+  MAIL_TOOL,
+  openMailApprovals,
+  RUN_TURN_CHECKPOINT_KIND,
+  sealMailApproval,
+} from "@rakazo/db";
 import type { BoundApprovalRoute } from "../../approvals/approval-effect.js";
 import {
   approvalRoutesMatch,
@@ -22,6 +28,7 @@ import {
   claimApprovedEffect,
   claimIntendedEffect,
   completeExternalEffect,
+  createApprovedEffectReplayQueue,
   parseCatalogApprovalTarget,
 } from "../../approvals/approval-effect.js";
 import { USE_TOOL } from "../../tools/builtin.tool-definition.js";
@@ -29,6 +36,7 @@ import { uniquifyInstalledToolName } from "../../tools/lazy-tool-catalog.js";
 import { APPROVAL_CONTINUATION_LEAD } from "../assembly/approval-continuation.prompt.js";
 import { runLeaseFor } from "../assembly/run-messages.js";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
+import { mailReplayArgs } from "./mail-replay.js";
 
 /** Effects that got past the approval gate: approved, allowed by a rule or review, or run. */
 export const PASSED_EFFECT_STATUSES: ApprovalEffectStatus[] = [
@@ -41,6 +49,23 @@ export const PASSED_EFFECT_STATUSES: ApprovalEffectStatus[] = [
 export const APPROVED_EFFECT_REPLAY_ORDER = [{ createdAt: "asc" as const }, { id: "asc" as const }];
 
 export { CATALOG_APPROVAL_TOOL } from "@rakazo/contracts";
+
+/** The approved effects the executor replays. Mail drafts stay sealed until this opens them. */
+export async function loadApprovedEffects(
+  deps: Pick<ExecutorDeps, "prisma">,
+  run: { id: string; spaceId: string },
+) {
+  const stored = await deps.prisma.externalEffect.findMany({
+    where: { runId: run.id, status: "approved" },
+    orderBy: APPROVED_EFFECT_REPLAY_ORDER,
+    select: { kind: true, request: true, idempotencyKey: true },
+  });
+  const replay = await openMailApprovals(deps.prisma, run, stored);
+  return {
+    approvedEffects: stored,
+    approvedEffectReplays: createApprovedEffectReplayQueue(replay),
+  };
+}
 
 export function approvalReplayEffectToolName(
   liveName: string,
@@ -143,9 +168,10 @@ export function buildApprovalContinuation(
         }
         return `${effect.kind}: ${formatRequest(bound.args)}`;
       }
+      const args = MAIL_TOOL.test(effect.kind) ? mailReplayArgs(effect.kind) : effect.request;
       return exposed && !exposed.has(effect.kind) && exposed.has(USE_TOOL)
-        ? `${USE_TOOL}: ${formatRequest({ name: effect.kind, arguments: effect.request })}`
-        : `${effect.kind}: ${formatRequest(effect.request)}`;
+        ? `${USE_TOOL}: ${formatRequest({ name: effect.kind, arguments: args })}`
+        : `${effect.kind}: ${formatRequest(args)}`;
     }),
   ].join("\n");
 }
@@ -319,6 +345,7 @@ export async function recordEffect(
     return { duplicate: true, effect: legacy };
   }
 
+  const stored = await sealMailApproval(deps.prisma, run, kind, idempotencyKey, request);
   const effect = await underRunLease(deps, run.id, (tx) =>
     tx.externalEffect.create({
       data: {
@@ -327,7 +354,7 @@ export async function recordEffect(
         kind,
         idempotencyKey,
         status: "intended",
-        request: request as never,
+        request: stored as never,
         ...(batchActions ? { batchActions } : {}),
       },
     }),
