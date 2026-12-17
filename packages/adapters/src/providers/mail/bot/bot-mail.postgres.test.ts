@@ -8,6 +8,7 @@ import {
   createDb,
   deliverInternalBotEmail,
   LocalKeyProvider,
+  removeSpaceMember,
   runAsTenant,
 } from "@rakazo/db";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -792,19 +793,38 @@ describePostgres("BotMailProvider & mail schema (PostgreSQL)", () => {
     expect(await invoke("send_email", { ...draft, text: "Changed" })).toHaveProperty("error");
     expect(await system.botEmailSend.count({ where: { userId: actor.userId } })).toBe(0);
     expect(await invoke("send_email", draft)).toEqual({ sent: true });
-    const body = "First line\nSecond line";
+    // One nonempty line per field: a multi-line body, or a note the owner wrote after the Body
+    // line, is refused even when the tool arguments repeat the owner's text exactly.
+    const stored = { botId: peer.bot.id };
+    const refusedSends = async (ownerText: string, args: typeof draft) => {
+      await system.message.update({
+        where: { id: source.id },
+        data: { blocks: [{ kind: "text", text: ownerText }] },
+      });
+      expect(await invoke("send_email", args)).toHaveProperty("error");
+      expect(await system.botEmailSend.count({ where: { userId: actor.userId } })).toBe(1);
+      expect(await system.botEmailMessage.count({ where: stored })).toBe(1);
+    };
+    const lines = "First line\nSecond line";
+    await refusedSends(`To: ${peer.address}\nSubject: Lines\nBody: ${lines}`, {
+      ...draft,
+      subject: "Lines",
+      text: lines,
+    });
+    await refusedSends(`To: ${peer.address}\nSubject: Status\nBody: Approved\nNote: hold this`, {
+      ...draft,
+      text: "Approved\nNote: hold this",
+    });
+    await refusedSends(
+      `To: ${peer.address}\nSubject: Status\nBody: Approved\nNote: hold this`,
+      draft,
+    );
     await system.message.update({
       where: { id: source.id },
       data: {
-        blocks: [{ kind: "text", text: `To: ${peer.address}\nSubject: Lines\nBody: ${body}` }],
+        blocks: [{ kind: "text", text: `To: ${peer.address}\nSubject: Status\nBody: Approved` }],
       },
     });
-    await expect(invoke("send_email", { ...draft, subject: "Lines", text: body })).resolves.toEqual({
-      sent: true,
-    });
-    await expect(
-      system.botEmailMessage.findMany({ where: { botId: peer.bot.id }, select: { text: true } }),
-    ).resolves.toEqual(expect.arrayContaining([{ text: body }]));
     expect(await invoke("read_email", {})).toMatchObject({ emails: [] });
     const sent = await system.botEmailMessage.findFirstOrThrow({ where: { botId: bot.id } });
     expect(await invoke("read_email", { id: sent.id })).toHaveProperty("error");
@@ -1019,5 +1039,246 @@ describePostgres("BotMailProvider & mail schema (PostgreSQL)", () => {
     expect(
       await runAsTenant(owner, () => provider.getThread(owner, left.id, incoming.threadId!)),
     ).not.toBeNull();
+  });
+
+  // One enrolled owner with a bot in each of two Spaces of one organization.
+  async function enrolledPair(label: string) {
+    const owner = await signup(label);
+    const home = await system.space.findUniqueOrThrow({
+      where: { id: owner.spaceId },
+      select: { organizationId: true },
+    });
+    const second = await system.space.create({
+      data: {
+        id: `space-${label}-${suffix}`,
+        organizationId: home.organizationId,
+        name: "Second",
+        createdByUserId: owner.userId,
+        createdAt: new Date(),
+      },
+    });
+    await system.spaceMember.create({
+      data: {
+        id: `member-${label}-${suffix}`,
+        spaceId: second.id,
+        organizationId: home.organizationId,
+        userId: owner.userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
+    await system.user.update({
+      where: { id: owner.userId },
+      data: { botEmailInternalOrgId: home.organizationId, botEmailLocalOnly: true },
+    });
+    const left = await system.bot.create({
+      data: { spaceId: owner.spaceId, userId: owner.userId, name: "Left", color: "blue" },
+    });
+    const right = await system.bot.create({
+      data: { spaceId: second.id, userId: owner.userId, name: "Right", color: "blue" },
+    });
+    await db.contentKeys.current(owner.spaceId);
+    await db.contentKeys.current(second.id);
+    const from = (sender: { id: string; spaceId: string }, recipient: string, key: string) =>
+      deliverInternalBotEmail(prisma, {
+        actorUserId: owner.userId,
+        senderBotId: sender.id,
+        senderSpaceId: sender.spaceId,
+        recipient,
+        subject: "Check",
+        text: "No action.",
+        idempotencyKey: `rpc:${label}-${key}-${suffix}`,
+        inboundDomain: DOMAIN,
+      });
+    // What a refusal must leave untouched: the owner's charged slots and the named bots' rows.
+    const state = async (...botIds: string[]) => ({
+      charged: await system.botEmailSend.count({ where: { userId: owner.userId } }),
+      rows: await system.botEmailMessage.count({ where: { botId: { in: botIds } } }),
+    });
+    return { owner, home, second, left, right, from, state };
+  }
+  const virtual = (bot: { internalMailName: string | null }) =>
+    `${bot.internalMailName}@bots.invalid`;
+
+  it("refuses the same owner's bot in another organization, in both directions", async () => {
+    const f = await enrolledPair("otherorg");
+    const orgId = `org-other-${suffix}`;
+    const spaceId = `space-${orgId}`;
+    await system.organization.create({
+      data: { id: orgId, name: "Other", slug: orgId, createdAt: new Date() },
+    });
+    await system.member.create({
+      data: {
+        id: `m-${orgId}`,
+        organizationId: orgId,
+        userId: f.owner.userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
+    await system.space.create({
+      data: { id: spaceId, organizationId: orgId, name: "Other", createdByUserId: f.owner.userId },
+    });
+    await system.spaceMember.create({
+      data: {
+        id: `sm-${orgId}`,
+        spaceId,
+        organizationId: orgId,
+        userId: f.owner.userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
+    const elsewhere = await createBotWithEmail({ userId: f.owner.userId, spaceId }, "Elsewhere");
+    await db.contentKeys.current(spaceId);
+    expect(elsewhere.bot.internalMailName).toBeNull();
+    const before = await f.state(f.left.id, f.right.id, elsewhere.bot.id);
+
+    expect(await f.from(f.left, elsewhere.address, "to-other")).toBe("recipient");
+    expect(await f.from(elsewhere.bot, virtual(f.right), "from-other")).toBe("recipient");
+    expect(await f.state(f.left.id, f.right.id, elsewhere.bot.id)).toEqual(before);
+    // The same sender reaches the in-organization bot, so the refusals are about the organization.
+    expect(await f.from(f.left, virtual(f.right), "control")).toMatchObject({ replayed: false });
+  });
+
+  it("keeps history hidden when the real member-removal path reassigns the bot", async () => {
+    const f = await enrolledPair("removal");
+    const keeper = await signup("keeper");
+    const orgId = f.home.organizationId;
+    await system.member.create({
+      data: {
+        id: `m-keeper-${suffix}`,
+        organizationId: orgId,
+        userId: keeper.userId,
+        role: "member",
+        createdAt: new Date(),
+      },
+    });
+    await system.spaceMember.create({
+      data: {
+        id: `sm-keeper-${suffix}`,
+        spaceId: f.second.id,
+        organizationId: orgId,
+        userId: keeper.userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
+    const provider = new BotMailProvider({ prisma, inboundEmailDomain: DOMAIN });
+    const oldAddress = virtual(f.right);
+    const sent = await f.from(f.left, oldAddress, "before");
+    expect(typeof sent).not.toBe("string");
+    const inbox = await system.botEmailMessage.findFirstOrThrow({
+      where: { botId: f.right.id, sent: false },
+    });
+    const peer = { userId: f.owner.userId, spaceId: f.second.id };
+    expect(
+      await runAsTenant(peer, () => provider.getThread(peer, f.right.id, inbox.threadId!)),
+    ).not.toBeNull();
+
+    // The Space owner removes the member through the same function the product uses.
+    await system.spaceMember.update({
+      where: { spaceId_userId: { spaceId: f.second.id, userId: f.owner.userId } },
+      data: { role: "member" },
+    });
+    await runAsTenant({ userId: keeper.userId, spaceId: f.second.id }, () =>
+      removeSpaceMember(
+        { prisma, jobs: { enqueueManyIn: async () => undefined } },
+        { spaceId: f.second.id, userId: keeper.userId, memberUserId: f.owner.userId },
+      ),
+    );
+    const moved = await system.bot.findUniqueOrThrow({ where: { id: f.right.id } });
+    expect(moved.userId).toBe(keeper.userId);
+    expect(moved.internalMailName).toBeNull();
+    expect(
+      await system.botEmailMessage.count({ where: { botId: f.right.id, internalRevoked: true } }),
+    ).toBe(1);
+    // The removed owner no longer owns the bot, so the mailbox itself is gone for them. The new
+    // owner owns it but never sees the previous owner's internal history.
+    await expect(
+      runAsTenant(peer, () => provider.getThread(peer, f.right.id, inbox.threadId!)),
+    ).rejects.toThrow("Mailbox not found");
+    await expect(
+      runAsTenant(peer, () =>
+        provider.listThreads(peer, { mailboxId: f.right.id, folder: "inbox", search: "Check" }),
+      ),
+    ).rejects.toThrow("Mailbox not found");
+    const keeperActor = { userId: keeper.userId, spaceId: f.second.id };
+    expect(
+      await runAsTenant(keeperActor, () =>
+        provider.getThread(keeperActor, f.right.id, inbox.threadId!),
+      ),
+    ).toBeNull();
+    expect(
+      await runAsTenant(keeperActor, () =>
+        provider.listThreads(keeperActor, {
+          mailboxId: f.right.id,
+          folder: "inbox",
+          search: "Check",
+        }),
+      ),
+    ).toEqual([]);
+
+    // Returning the bot and the membership never brings the old history back.
+    await system.spaceMember.create({
+      data: {
+        id: `sm-back-${suffix}`,
+        spaceId: f.second.id,
+        organizationId: orgId,
+        userId: f.owner.userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
+    await system.bot.update({ where: { id: f.right.id }, data: { userId: f.owner.userId } });
+    const returned = await system.bot.findUniqueOrThrow({ where: { id: f.right.id } });
+    expect(returned.internalMailName).toMatch(/^bot-[a-f0-9]{32}$/);
+    expect(returned.internalMailName).not.toBe(f.right.internalMailName);
+    expect(
+      await runAsTenant(peer, () => provider.getThread(peer, f.right.id, inbox.threadId!)),
+    ).toBeNull();
+    const before = await f.state(f.left.id, f.right.id);
+    expect(await f.from(f.left, oldAddress, "old-name")).toBe("recipient");
+    expect(await f.state(f.left.id, f.right.id)).toEqual(before);
+    expect(await f.from(f.left, virtual(returned), "new-name")).toMatchObject({ replayed: false });
+    // The sender's own Sent copy is not the removed side's history.
+    const own = { userId: f.owner.userId, spaceId: f.left.spaceId };
+    const sentRow = await system.botEmailMessage.findFirstOrThrow({
+      where: { botId: f.left.id, sent: true, messageId: (sent as { messageId: string }).messageId },
+    });
+    expect(
+      await runAsTenant(own, () => provider.getThread(own, f.left.id, sentRow.threadId!)),
+    ).not.toBeNull();
+  });
+
+  it("refuses disabled cross-Space and selected-access bots without delivery or charge", async () => {
+    const f = await enrolledPair("access");
+    const sibling = await system.bot.create({
+      data: { spaceId: f.owner.spaceId, userId: f.owner.userId, name: "Sibling", color: "blue" },
+    });
+    const ids = [f.left.id, f.right.id, sibling.id];
+    const refused = async (to: { internalMailName: string | null }, key: string) => {
+      const before = await f.state(...ids);
+      expect(await f.from(f.left, virtual(to), key)).toBe("recipient");
+      expect(await f.state(...ids)).toEqual(before);
+    };
+    const set = (id: string, data: { crossSpaceCommunication?: boolean; access?: string }) =>
+      system.bot.update({ where: { id }, data });
+
+    // Target opted out of cross-Space mail: refused across Spaces, still fine in its own Space.
+    await set(f.right.id, { crossSpaceCommunication: false });
+    await refused(f.right, "target-off");
+    expect(await f.from(f.left, virtual(sibling), "sibling-ok")).toMatchObject({ replayed: false });
+    // The sender's own opt-out refuses the same send.
+    await set(f.right.id, { crossSpaceCommunication: true });
+    await set(f.left.id, { crossSpaceCommunication: false });
+    await refused(f.right, "sender-off");
+    await set(f.left.id, { crossSpaceCommunication: true });
+    expect(await f.from(f.left, virtual(f.right), "restored")).toMatchObject({ replayed: false });
+    // Selected access is refused even inside one Space.
+    await set(sibling.id, { access: "selected" });
+    await refused(sibling, "selected-sibling");
+    await set(f.right.id, { access: "selected" });
+    await refused(f.right, "selected-right");
   });
 });

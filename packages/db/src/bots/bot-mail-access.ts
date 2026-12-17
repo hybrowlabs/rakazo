@@ -117,12 +117,11 @@ export async function authorizeMailRun(
   if (run.privateChat) return true;
   if (!draft) return false;
   const { recipient, subject, text, parentId } = draft;
-  // The body may run over several lines; the address, subject and reply id are one line each.
+  // Every field is one nonempty line, so nothing the owner wrote around it can be sent with it.
   if (
-    [recipient, subject, ...(parentId === undefined ? [] : [parentId])].some(
+    [recipient, subject, text, ...(parentId === undefined ? [] : [parentId])].some(
       (value) => !value.trim() || !/^.+$/.test(value),
-    ) ||
-    !text.trim()
+    )
   )
     return false;
   const prefix = parentId ? `In-Reply-To: ${parentId}\n` : "";

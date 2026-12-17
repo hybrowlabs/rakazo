@@ -25,8 +25,9 @@ Existing claimed addresses continue to work locally. Internal mail uses the exis
 recipient allowance, not a separate quota. Every send and reply costs one slot.
 
 In owner-private chat, mail tools can read internal mail. Shared chat can send only the owner's
-literal `To:`, `Subject:` and `Body:` lines in that order, with a space after each colon. The
-address, subject and reply id are one line each; the body may run over several lines. Replies
+literal `To:`, `Subject:` and `Body:` lines in that order, with a space after each colon. Each
+value occupies one nonempty line, so a multi-line body, or any note the owner adds after the
+`Body:` line, is refused and sends nothing. Write a multi-line message in owner Mail. Replies
 require `In-Reply-To: <local-message-id>` first. Read private messages in owner Mail instead of
 shared chat. Internal tool calls are excluded from retained tool history and transcript replay.
 
