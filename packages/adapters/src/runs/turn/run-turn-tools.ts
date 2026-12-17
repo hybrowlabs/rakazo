@@ -24,6 +24,7 @@ import type { RuntimeEvent } from "./run-turn.js";
 import {
   appendToolCompletionAudit,
   logLoopGuardStop,
+  mailCall,
   toolCompletionFromResult,
   toolCompletionOutcome,
 } from "./tool-completion-audit.js";
@@ -54,7 +55,7 @@ function showToolStep(ctx: RunContext, event: RuntimeEvent<"tool">) {
   const ownStep = callSteps.length === 1 && callSteps[0] === event.name;
   const early = reply.earlyCompletions?.get(event.executionId);
   reply.earlyCompletions?.delete(event.executionId);
-  if (ownStep) {
+  if (ownStep && !mailCall(event.name, event.args)) {
     reply.toolStepCalls.set(event.executionId, {
       arguments: keptToolArguments(event.args, ctx.secrets),
     });

@@ -434,6 +434,44 @@ describe("botEmailInstruction", () => {
   });
 });
 
+describe("send_email internal origin", () => {
+  it("refuses a shared chat that does not repeat the owner's exact lines", async () => {
+    const sent = vi.fn();
+    const ctx = {
+      deps: {
+        inboundEmailDomain: "bots.test",
+        email: { send: sent },
+        prisma: {
+          $transaction: async (work: (tx: unknown) => Promise<unknown>) =>
+            work({ bot: { findFirst: async () => null } }),
+          message: {
+            findFirst: async () => ({
+              blocks: [{ kind: "text", text: "Please email the other bot about the handover." }],
+            }),
+          },
+        },
+      },
+      bot: { id: "bot-1", userId: "owner-1", spaceId: "space-1", name: "Scout" },
+      run: { userId: "owner-1", trigger: "user", sourceMessageId: "msg-1" },
+      thread: { id: "thread-1", groupId: null, externalConversationId: null, memberUserId: null },
+      secrets: [],
+    };
+    const result = await emailTools.send_email!(
+      ctx as never,
+      {
+        name: "send_email",
+        args: { to: "peer@bots.invalid", subject: "Handover", text: "The owner wrote this." },
+        executionId: "call-1",
+        effectKey: "effect-1",
+        finish: async (value: unknown) => value,
+      } as never,
+    );
+
+    expect(result).toEqual({ error: "Only the bot's owner can do that." });
+    expect(sent).not.toHaveBeenCalled();
+  });
+});
+
 describe("claim_email_address", () => {
   function claimRun(
     options: {
@@ -634,7 +672,21 @@ describe("send_email", () => {
         email: { send },
         prisma: {
           $transaction: async (fn: (tx: unknown) => unknown) =>
-            fn({ $queryRaw: async () => [], botEmailSend, user }),
+            fn({
+              $queryRaw: async () => [],
+              botEmailSend,
+              user,
+              bot: { findFirst: async () => ({ id: "bot-1" }) },
+              botEmailMessage: {
+                findUnique: async ({ where }: { where: { botId_key: { key: string } } }) =>
+                  saved.find((row) => row.key === where.botId_key.key) ?? null,
+                create: async ({ data }: { data: Record<string, unknown> }) => {
+                  const row = { ...data, id: data.id, receivedAt: new Date() } as Saved;
+                  saved.push(row);
+                  return { id: row.id };
+                },
+              },
+            }),
           botEmailSend,
           botEmailAddress: { findUnique: async () => ({ name: "scout" }) },
           botEmailMessage: {
@@ -700,7 +752,7 @@ describe("send_email", () => {
 
     expect(result).toEqual({
       sent: true,
-      id: "sent-1",
+      id: expect.any(String),
       from: "scout@bots.test",
       to: ["Support@shop.test"],
     });

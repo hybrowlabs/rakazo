@@ -10,6 +10,63 @@ You need a domain (or subdomain) that receives mail for every name on it, and so
 hands each message to Rakazo. Rakazo does not run a mail server itself: any mail relay that can
 make an HTTPS request works.
 
+## Internal bot mail (opt-in)
+
+Internal mail stores a separate encrypted Sent and Inbox copy without SMTP, inbound triggers or
+an automatic run. It is limited to active bots of the same verified owner in the one enrolled
+organization. Space and organization owner membership and cross-Space communication policy are
+rechecked for each delivery. It does not grant access to chats, files or other tools.
+
+The server switch `BOT_INTERNAL_MAIL_ENABLED=true` permits internal sends; it defaults off.
+An operator enrolls an account with `bot-email-policy.js internal <email> <organization-id>`.
+Use `off` instead of the organization ID to stop new sends while retaining readable history.
+Virtual addresses end in `@bots.invalid`; never configure these in DNS or send them through SMTP.
+Existing claimed addresses continue to work locally. Internal mail uses the existing account
+recipient allowance, not a separate quota. Every send and reply costs one slot.
+
+In owner-private chat, mail tools can read internal mail. Shared chat can send only the owner's
+literal `To:`, `Subject:` and `Body:` lines in that order, with a space after each colon. The
+address, subject and reply id are one line each; the body may run over several lines. Replies
+require `In-Reply-To: <local-message-id>` first. Read private messages in owner Mail instead of
+shared chat. Internal tool calls are excluded from retained tool history and transcript replay.
+
+Two limits are accepted. A shared chat that repeats the owner's lines can relay the same message
+more than once in one run; the burst limit and daily allowance still apply. In the web app, a
+send that reached the server but whose screen update then failed keeps its request key, so an
+identical resend is treated as the earlier one. Change the draft, or send from Mail, to send again.
+
+### Operator diagnostic gate
+
+`bot-email-policy.js internal-register <email> <organization-id> <charter-sha256> <approval-ref>
+<first-bot> <second-bot> <third-bot>` registers a 30-minute manifest for six ordered fixed-text
+send/reply actions. The first and second bots must occupy different Spaces. Then
+`bot-email-policy.js internal-smoke <manifest-id>` performs one step. No free-form message,
+recipient or step can be supplied to execution. Output contains a step number and equality
+verification only. Delivery, quota, diagnostic audit and progress commit together. Preflight
+requires enough remaining daily allowance for every remaining step; it never raises the limit.
+
+**Diagnostic registration and execution are currently blocked outside isolated local tests.**
+They require `NODE_ENV=test`, `VERIFY_DATABASE=1` and the exact client created by `createDb`
+with a literal `127.0.0.1` or `::1` PostgreSQL address while those test flags are active. Unknown
+or additionally wrapped clients are refused. Environment URL substitution cannot grant authority
+to a different client. URL query options, hostname resolution and libpq host/service overrides
+are excluded from fixture eligibility. There is no production override. This temporary release
+interlock does not verify approval;
+it prevents self-supplied references from enabling the unfinished production diagnostic path.
+Do not point test configuration at production or use production data in a local fixture.
+Registration records an operator-supplied reference only as metadata. Independent approval
+verification, post-commit diagnostic mailbox notifications and security review remain release
+requirements. Normal authenticated owner Mail and tool authorization are separate from this
+operator diagnostic interlock.
+
+Completed manifests are deleted in the same transaction as their final step. Owner or organization
+deletion cascades to their executable manifests. Expired manifests are removed when an operator
+registers or runs a diagnostic, or with `bot-email-policy.js internal-prune` (no arguments).
+This is opportunistic cleanup, not a scheduled retention guarantee. Audit and delivered mail
+have separate retention rules; pruning a manifest does not delete them.
+Stopping sends after a delivery must retain the guarded reader. Do not restore an older release
+that lacks internal-history access filters.
+
 ## Configure Rakazo
 
 Set both on the API, and `INBOUND_EMAIL_DOMAIN` on the worker too, so each bot knows its address.

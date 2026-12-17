@@ -1,11 +1,9 @@
 import type {
   MailActor,
   MailDraft,
-  MailFolder,
   MailLabel,
   MailListThreadsInput,
   MailMailbox,
-  MailMessage,
   MailProvider,
   MailSendResult,
   MailThreadDetail,
@@ -15,16 +13,21 @@ import type {
 } from "@rakazo/adapter-kit";
 import { BotEmailRecipientSchema } from "@rakazo/contracts";
 import { ClientError, matchesSearchQuery, redactSecrets } from "@rakazo/core";
-import type { PrismaClient } from "@rakazo/db";
+import type { MailRun, PrismaClient } from "@rakazo/db";
 import {
   contentEncryptionOf,
   createRowId,
+  deliverInternalBotEmail,
+  INTERNAL_MAIL_DOMAIN,
   isUniqueViolation,
+  mailAccess,
   Prisma,
+  recordInternalMailRefusal,
   reserveBotEmailSend,
-  storedEmailAttachments,
+  visibleMail,
 } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
+import { groupRowsIntoThreadSummaries, toMailMessage } from "./bot-mail-presentation.js";
 import {
   effectiveThreadId,
   makeOutboundMessageId,
@@ -35,7 +38,6 @@ export const BOT_EMAIL_SEND_RECIPIENTS_MAX = 10;
 export const BOT_EMAIL_SEND_TEXT_MAX_CHARS = 20_000;
 export const BOT_EMAIL_SUBJECT_MAX_CHARS = 500;
 const MAX_REFERENCES = 20;
-const SNIPPET_CHARS = 160;
 const SEARCHED_FIELDS = ["fromAddress", "fromName", "subject", "text"] as const;
 const DEFAULT_THREAD_LIMIT = 50;
 const MAX_THREAD_SCAN_MESSAGES = 500;
@@ -44,27 +46,7 @@ type BotMailProviderDeps = {
   prisma: PrismaClient;
   email?: TransactionalEmailProvider;
   inboundEmailDomain?: string;
-};
-
-type BotEmailRow = {
-  id: string;
-  botId: string;
-  threadId: string | null;
-  messageId: string | null;
-  references: string[];
-  fromAddress: string;
-  fromName: string;
-  to: string[];
-  cc: string[];
-  subject: string;
-  text: string;
-  sent: boolean;
-  verified: boolean;
-  readAt: Date | null;
-  archivedAt: Date | null;
-  receivedAt: Date;
-  attachments: unknown;
-  labels?: Array<{ labelId: string }>;
+  notifyPeer?: (spaceId: string) => Promise<unknown>;
 };
 
 /** Build a Prisma where-clause + post-decrypt flag for searching BotEmailMessage rows. */
@@ -95,99 +77,6 @@ export function botEmailMatchesQuery(
   return matchesSearchQuery(query, ...SEARCHED_FIELDS.map((field) => email[field]));
 }
 
-function toMailMessage(row: BotEmailRow): MailMessage {
-  return {
-    id: row.id,
-    threadId: effectiveThreadId(row),
-    mailboxId: row.botId,
-    messageId: row.messageId,
-    references: row.references,
-    fromAddress: row.fromAddress,
-    fromName: row.fromName,
-    to: row.to,
-    cc: row.cc,
-    subject: row.subject,
-    text: row.text,
-    sent: row.sent,
-    verified: row.verified,
-    readAt: row.readAt ? row.readAt.toISOString() : null,
-    archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
-    receivedAt: row.receivedAt.toISOString(),
-    attachments: storedEmailAttachments(row),
-    labelIds: row.labels ? row.labels.map((l) => l.labelId) : [],
-  };
-}
-
-function snippetOf(text: string): string {
-  return text.slice(0, SNIPPET_CHARS).replace(/\s+/g, " ").trim();
-}
-
-/** Group flat BotEmailMessage rows into sorted MailThreadSummary items and filter by folder/label. */
-export function groupRowsIntoThreadSummaries(
-  rows: readonly BotEmailRow[],
-  options: { folder: MailFolder; labelId?: string; limit?: number },
-): MailThreadSummary[] {
-  const byThread = new Map<string, BotEmailRow[]>();
-  for (const row of rows) {
-    const key = `${row.botId}:${effectiveThreadId(row)}`;
-    const list = byThread.get(key);
-    if (list) list.push(row);
-    else byThread.set(key, [row]);
-  }
-
-  const summaries: MailThreadSummary[] = [];
-  for (const group of byThread.values()) {
-    group.sort(
-      (a, b) => a.receivedAt.getTime() - b.receivedAt.getTime() || a.id.localeCompare(b.id),
-    );
-    const first = group[0]!;
-    const latest = group.at(-1)!;
-    const threadId = effectiveThreadId(first);
-    const labelIds = [...new Set(group.flatMap((m) => (m.labels ?? []).map((l) => l.labelId)))];
-
-    if (options.labelId && !labelIds.includes(options.labelId)) continue;
-
-    const hasActiveInbound = group.some((m) => !m.sent && m.archivedAt === null);
-    const hasUnread = group.some((m) => !m.sent && m.readAt === null && m.archivedAt === null);
-    const hasSent = group.some((m) => m.sent);
-    const isArchived = group.every((m) => m.archivedAt !== null);
-
-    if (!options.labelId) {
-      if (options.folder === "inbox" && !hasActiveInbound) continue;
-      if (options.folder === "sent" && !hasSent) continue;
-      if (options.folder === "archived" && !isArchived) continue;
-      if (options.folder === "unread" && !hasUnread) continue;
-    }
-
-    const participants = [
-      ...new Set(
-        group.map((m) => (m.fromName ? m.fromName : m.fromAddress)).filter((name) => Boolean(name)),
-      ),
-    ];
-
-    summaries.push({
-      id: threadId,
-      mailboxId: first.botId,
-      subject: first.subject || latest.subject,
-      snippet: snippetOf(latest.text),
-      fromAddress: latest.fromAddress,
-      fromName: latest.fromName,
-      participants,
-      lastMessageId: latest.id,
-      lastMessageAt: latest.receivedAt.toISOString(),
-      messageCount: group.length,
-      unread: hasUnread,
-      archived: isArchived,
-      hasSent,
-      hasAttachments: group.some((m) => storedEmailAttachments(m).length > 0),
-      labelIds,
-    });
-  }
-
-  summaries.sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
-  return summaries.slice(0, options.limit ?? DEFAULT_THREAD_LIMIT);
-}
-
 type SendBotEmailErrorCode =
   | "not_configured"
   | "forbidden"
@@ -206,7 +95,7 @@ type SendBotEmailErrorCode =
   | "send_failed";
 
 type SendBotEmailCoreResult =
-  | { ok: true; result: MailSendResult }
+  | { ok: true; internal?: boolean; result: MailSendResult }
   | { ok: false; code: SendBotEmailErrorCode; message: string; existingId?: string };
 
 /**
@@ -226,6 +115,7 @@ export async function sendBotEmailCore(
     inReplyToMessageId?: string;
     idempotencyKey?: string;
     secrets?: readonly string[];
+    tool?: { run: MailRun | null };
   },
 ): Promise<SendBotEmailCoreResult> {
   const domain = deps.inboundEmailDomain;
@@ -259,32 +149,82 @@ export async function sendBotEmailCore(
     };
   }
 
-  const emailAddr = await deps.prisma.botEmailAddress.findUnique({
-    where: { botId: input.bot.id },
-    select: { name: true },
-  });
-  if (!emailAddr) {
-    return { ok: false, code: "no_address", message: "You don't have an email address yet." };
+  const domains = [...input.to, ...cc].map((addr) => addr.split("@")[1]!.toLowerCase());
+  const localDomain = domain.toLowerCase();
+  const internal =
+    domains.includes(INTERNAL_MAIL_DOMAIN) ||
+    (domains.includes(localDomain) &&
+      (
+        await deps.prisma.user.findUniqueOrThrow({
+          where: { id: input.actor.userId },
+          select: { botEmailLocalOnly: true },
+        })
+      ).botEmailLocalOnly);
+  const auditRefusal = () =>
+    recordInternalMailRefusal(
+      deps.prisma,
+      {
+        actorUserId: input.actor.userId,
+        senderSpaceId: input.bot.spaceId,
+        senderBotId: input.bot.id,
+      },
+      "recipient",
+    );
+  if (
+    internal &&
+    (input.to.length !== 1 || cc.length || !input.idempotencyKey || (input.tool && !input.tool.run))
+  ) {
+    await auditRefusal();
+    return {
+      ok: false,
+      code: "recipient",
+      message: "This recipient isn't approved for this account.",
+    };
   }
-  const address = `${emailAddr.name}@${domain}`;
-
-  const original = input.inReplyToMessageId
-    ? await deps.prisma.botEmailMessage.findFirst({
-        where: { id: input.inReplyToMessageId, botId: input.bot.id },
-        select: {
-          id: true,
-          threadId: true,
-          subject: true,
-          messageId: true,
-          references: true,
-          fromAddress: true,
-          verified: true,
-          sent: true,
-          receivedAt: true,
-        },
-      })
-    : null;
-  if (input.inReplyToMessageId && !original) {
+  const shared = internal && input.tool && !input.tool.run?.privateChat;
+  const replyScope =
+    internal && input.inReplyToMessageId && !shared
+      ? await mailAccess(deps.prisma, input.actor)
+      : null;
+  if (internal && input.inReplyToMessageId && !shared && !replyScope?.enabled) {
+    await auditRefusal();
+    return {
+      ok: false,
+      code: "recipient",
+      message: "This recipient isn't approved for this account.",
+    };
+  }
+  const original =
+    input.inReplyToMessageId && !shared
+      ? await deps.prisma.botEmailMessage.findFirst({
+          where: {
+            id: input.inReplyToMessageId,
+            botId: input.bot.id,
+            spaceId: input.actor.spaceId,
+            ...(internal
+              ? {
+                  internalOwnerId: input.actor.userId,
+                  internalRevoked: false,
+                  sent: false,
+                  AND: visibleMail(input.actor, replyScope?.organizationId),
+                }
+              : { internalOwnerId: null }),
+          },
+          select: {
+            id: true,
+            threadId: true,
+            subject: true,
+            messageId: true,
+            references: true,
+            fromAddress: true,
+            verified: true,
+            sent: true,
+            receivedAt: true,
+          },
+        })
+      : null;
+  if (input.inReplyToMessageId && !original && !shared) {
+    if (internal) await auditRefusal();
     return { ok: false, code: "reply_not_found", message: "No email with that id in your inbox." };
   }
 
@@ -301,6 +241,7 @@ export async function sendBotEmailCore(
       : rawSubject;
   const subject = redactedSubject.replace(/[\r\n]+/g, " ").slice(0, BOT_EMAIL_SUBJECT_MAX_CHARS);
   if (!subject) {
+    if (internal) await auditRefusal();
     return { ok: false, code: "missing_subject", message: "Give the email a subject." };
   }
 
@@ -311,7 +252,7 @@ export async function sendBotEmailCore(
 
   const rowId = createRowId();
   const key = input.idempotencyKey ? `sent:${input.idempotencyKey}` : `sent:mail:${rowId}`;
-  if (input.idempotencyKey) {
+  if (!internal && input.idempotencyKey) {
     const earlier = await deps.prisma.botEmailMessage.findUnique({
       where: { botId_key: { botId: input.bot.id, key } },
       select: { id: true },
@@ -336,32 +277,79 @@ export async function sendBotEmailCore(
       ? original.fromAddress
       : undefined;
 
-  const reserved = await reserveBotEmailSend(deps.prisma, {
-    userId: input.bot.userId,
-    botId: input.bot.id,
-    recipients: [...input.to, ...cc],
-    verifiedReplySender,
-  });
-  if (typeof reserved === "string") {
-    const errors: Record<typeof reserved, string> = {
-      limit: "Your account has reached its email allowance for the last 24 hours. Try again later.",
-      too_many:
-        "This email has more recipients than your account's allowance. Send to fewer recipients.",
-      disabled: "Email sending is paused for this account.",
-      unverified: "Verify your account email before sending.",
-      recipient: "This recipient isn't approved for this account.",
+  if (internal) {
+    const delivered = await deliverInternalBotEmail(deps.prisma, {
+      actorUserId: input.actor.userId,
+      senderBotId: input.bot.id,
+      senderSpaceId: input.bot.spaceId,
+      recipient: input.to[0]!,
+      subject,
+      text: input.text,
+      parentId: input.inReplyToMessageId,
+      idempotencyKey: `${input.tool ? "tool" : "rpc"}:${input.idempotencyKey}`,
+      run: input.tool?.run ?? undefined,
+      inboundDomain: domain,
+    });
+    if (typeof delivered === "string") {
+      const internalErrors = {
+        disabled: ["disabled", "Email sending is paused for this account."],
+        unverified: ["unverified", "Verify your account email before sending."],
+        limit: [
+          "limit",
+          "Your account has reached its email allowance for the last 24 hours. Try again later.",
+        ],
+        burst: [
+          "limit",
+          "This mailbox has sent too many emails in the last minute. Try again shortly.",
+        ],
+        conflict: [
+          "interrupted",
+          "An earlier attempt used this request key with different content.",
+        ],
+        reply: ["reply_not_found", "No email with that id in your inbox."],
+        thread_limit: ["reply_not_found", "Start a new email. This thread has reached its limit."],
+        recipient: ["recipient", "This recipient isn't approved for this account."],
+      } as const;
+      const [code, message] = internalErrors[delivered];
+      return { ok: false, code, message };
+    }
+    if (
+      !delivered.replayed &&
+      deps.notifyPeer &&
+      delivered.recipientSpaceId !== input.actor.spaceId
+    ) {
+      await bestEffort(
+        "publish recipient mail change",
+        Promise.resolve().then(() => deps.notifyPeer!(delivered.recipientSpaceId)),
+      );
+    }
+    return {
+      ok: true,
+      internal: true,
+      result: {
+        id: delivered.id,
+        threadId: delivered.threadId,
+        messageId: delivered.messageId,
+        from: delivered.from,
+        to: input.to,
+        cc,
+      },
     };
-    return { ok: false, code: reserved, message: errors[reserved] };
   }
 
+  const emailAddr = await deps.prisma.botEmailAddress.findUnique({
+    where: { botId: input.bot.id },
+    select: { name: true },
+  });
+  if (!emailAddr)
+    return { ok: false, code: "no_address", message: "You don't have an email address yet." };
+  const address = `${emailAddr.name}@${domain}`;
   const threadId = original ? effectiveThreadId(original) : rowId;
   const outboundMessageId = makeOutboundMessageId(rowId, domain);
   const replyTo = makeReplyToAddress(emailAddr.name, threadId, domain);
   const now = new Date();
-
-  // Saved before it goes: a retry after a crash finds it and never sends the email twice.
-  const row = await deps.prisma.botEmailMessage.create({
-    data: {
+  const reserved = await reserveBotEmailSend(deps.prisma, {
+    sentMessage: {
       id: rowId,
       spaceId: input.bot.spaceId,
       botId: input.bot.id,
@@ -379,8 +367,28 @@ export async function sendBotEmailCore(
       subject,
       text: input.text,
     },
-    select: { id: true, threadId: true, messageId: true },
+    inboundDomain: domain,
+    userId: input.bot.userId,
+    botId: input.bot.id,
+    recipients: [...input.to, ...cc],
+    verifiedReplySender,
   });
+  if (typeof reserved === "string") {
+    const errors: Record<typeof reserved, string> = {
+      limit: "Your account has reached its email allowance for the last 24 hours. Try again later.",
+      too_many:
+        "This email has more recipients than your account's allowance. Send to fewer recipients.",
+      disabled: "Email sending is paused for this account.",
+      unverified: "Verify your account email before sending.",
+      recipient: "This recipient isn't approved for this account.",
+      interrupted:
+        "An earlier attempt with this request key may already have gone out. Do not send it again.",
+    };
+    return { ok: false, code: reserved, message: errors[reserved] };
+  }
+
+  // The Sent claim and quota already committed together before network delivery.
+  const row = { id: rowId, threadId, messageId: outboundMessageId };
 
   const headers: Record<string, string> = { "Message-ID": outboundMessageId };
   if (parent) {
@@ -432,9 +440,22 @@ export async function deleteBotEmailMessagesCore(
   const uniqueIds = [...new Set(ids)];
   if (uniqueIds.length === 0) return 0;
   const { count } = await prisma.botEmailMessage.deleteMany({
-    where: { id: { in: uniqueIds }, botId, sent: false },
+    where: { id: { in: uniqueIds }, botId, sent: false, internalOwnerId: null },
   });
   return count;
+}
+
+// Raw grouping and label locks must apply the same scope before LIMIT or mutation.
+function mailVisibilitySql(actor: MailActor) {
+  return Prisma.sql`(m."internalOwnerId" IS NULL OR (NOT m."internalRevoked" AND m."internalOwnerId"=${actor.userId} AND EXISTS (
+    SELECT 1 FROM bots b JOIN spaces s ON s.id=b."spaceId"
+    JOIN space_members sm ON sm."spaceId"=s.id AND sm."userId"=b."userId"
+    JOIN member org ON org."organizationId"=s."organizationId" AND org."userId"=b."userId"
+    JOIN "user" u ON u.id=b."userId"
+    WHERE b.id=m."botId" AND b."userId"=${actor.userId} AND b."archivedAt" IS NULL
+      AND s.id=m."spaceId" AND s."organizationId"=m."internalOrgId" AND s."pausedAt" IS NULL AND s."deletingAt" IS NULL
+      AND sm.role='owner' AND org.role='owner' AND u."botEmailLocalOnly" AND u."emailVerified" AND u."deactivatedAt" IS NULL
+  )))`;
 }
 
 export class BotMailProvider implements MailProvider {
@@ -468,15 +489,44 @@ export class BotMailProvider implements MailProvider {
 
   async listMailboxes(actor: MailActor): Promise<MailMailbox[]> {
     const domain = this.deps.inboundEmailDomain;
+    const access = await mailAccess(this.deps.prisma, actor);
+    const enabled = Boolean(access?.enabled && domain && this.deps.email);
+    if (enabled) {
+      await this.deps.prisma
+        .$executeRaw`UPDATE bots b SET "internalMailName"=bot_internal_mail_name()
+        WHERE b."spaceId"=${actor.spaceId} AND b."userId"=${actor.userId} AND b."archivedAt" IS NULL AND b."internalMailName" IS NULL
+        AND EXISTS (SELECT 1 FROM "user" u WHERE u.id=b."userId" AND u."botEmailInternalOrgId"=${access?.organizationId})`;
+    }
     const bots = await this.deps.prisma.bot.findMany({
       where: {
-        spaceId: actor.spaceId,
         userId: actor.userId,
+        spaceId: actor.spaceId,
         archivedAt: null,
-        emailAddress: { isNot: null },
+        OR: [
+          { emailAddress: { isNot: null } },
+          ...(access
+            ? [
+                {
+                  internalMailName: { not: null },
+                  ...(enabled
+                    ? {}
+                    : {
+                        emailMessages: {
+                          some: {
+                            internalOwnerId: actor.userId,
+                            internalOrgId: access.organizationId,
+                            internalRevoked: false,
+                          },
+                        },
+                      }),
+                },
+              ]
+            : []),
+        ],
       },
       select: {
         id: true,
+        internalMailName: true,
         name: true,
         color: true,
         avatarSet: true,
@@ -491,6 +541,7 @@ export class BotMailProvider implements MailProvider {
       where: {
         spaceId: actor.spaceId,
         botId: { in: bots.map((b) => b.id) },
+        AND: visibleMail(actor, access?.organizationId),
         sent: false,
         readAt: null,
         archivedAt: null,
@@ -499,18 +550,23 @@ export class BotMailProvider implements MailProvider {
     });
     const unreadByBot = new Map(unreadCounts.map((row) => [row.botId, row._count._all]));
 
-    return bots
-      .filter((bot) => Boolean(bot.emailAddress))
-      .map((bot) => ({
-        id: bot.id,
-        provider: "bot" as const,
-        address: domain ? `${bot.emailAddress!.name}@${domain}` : bot.emailAddress!.name,
-        displayName: bot.name,
-        botId: bot.id,
-        botColor: bot.color,
-        botAvatarSet: bot.avatarSet,
-        unreadCount: unreadByBot.get(bot.id) ?? 0,
-      }));
+    return bots.map((bot) => ({
+      id: bot.id,
+      provider: "bot" as const,
+      address: bot.emailAddress
+        ? domain
+          ? `${bot.emailAddress.name}@${domain}`
+          : bot.emailAddress.name
+        : `${bot.internalMailName}@${INTERNAL_MAIL_DOMAIN}`,
+      ...(access || !bot.emailAddress
+        ? { internalCanSend: enabled, ...(domain ? { internalDomain: domain.toLowerCase() } : {}) }
+        : {}),
+      displayName: bot.name,
+      botId: bot.id,
+      botColor: bot.color,
+      botAvatarSet: bot.avatarSet,
+      unreadCount: unreadByBot.get(bot.id) ?? 0,
+    }));
   }
 
   async listThreads(actor: MailActor, input: MailListThreadsInput): Promise<MailThreadSummary[]> {
@@ -524,6 +580,8 @@ export class BotMailProvider implements MailProvider {
     }
     if (botIds.length === 0) return [];
 
+    const org = (await mailAccess(this.deps.prisma, actor))?.organizationId;
+    const visible = visibleMail(actor, org);
     const limit = input.limit ?? DEFAULT_THREAD_LIMIT;
     const searchText = input.search?.trim();
 
@@ -534,6 +592,7 @@ export class BotMailProvider implements MailProvider {
         where: {
           spaceId: actor.spaceId,
           botId: { in: botIds },
+          AND: visible,
           ...search.where,
         },
         orderBy: { receivedAt: "desc" },
@@ -581,7 +640,7 @@ export class BotMailProvider implements MailProvider {
             COALESCE(m."threadId", m.id) AS "threadId"
           FROM "bot_email_messages" m
           WHERE m."spaceId" = ${actor.spaceId}
-            AND m."botId" IN (${Prisma.join(botIds)})
+            AND m."botId" IN (${Prisma.join(botIds)}) AND ${mailVisibilitySql(actor)}
           GROUP BY m."botId", COALESCE(m."threadId", m.id)
           HAVING ${havingClause}
           ORDER BY MAX(m."receivedAt") DESC
@@ -595,6 +654,7 @@ export class BotMailProvider implements MailProvider {
     const rows = await this.deps.prisma.botEmailMessage.findMany({
       where: {
         spaceId: actor.spaceId,
+        AND: visible,
         OR: matchedPairs.map((pair) => ({
           botId: pair.botId,
           OR: [{ threadId: pair.threadId }, { id: pair.threadId, threadId: null }],
@@ -615,6 +675,7 @@ export class BotMailProvider implements MailProvider {
         text: true,
         sent: true,
         verified: true,
+        internalOwnerId: true,
         readAt: true,
         archivedAt: true,
         receivedAt: true,
@@ -640,6 +701,7 @@ export class BotMailProvider implements MailProvider {
       where: {
         spaceId: actor.spaceId,
         botId: bot.id,
+        AND: visibleMail(actor, (await mailAccess(this.deps.prisma, actor))?.organizationId),
         OR: [{ threadId }, { id: threadId, threadId: null }],
       },
       orderBy: [{ receivedAt: "asc" }, { id: "asc" }],
@@ -657,6 +719,7 @@ export class BotMailProvider implements MailProvider {
         text: true,
         sent: true,
         verified: true,
+        internalOwnerId: true,
         readAt: true,
         archivedAt: true,
         receivedAt: true,
@@ -709,10 +772,11 @@ export class BotMailProvider implements MailProvider {
     const threadFilter = {
       spaceId: actor.spaceId,
       botId: bot.id,
+      AND: [visibleMail(actor, (await mailAccess(this.deps.prisma, actor))?.organizationId)],
       OR: [{ threadId: input.threadId }, { id: input.threadId, threadId: null }],
     };
 
-    let throughFilter: Record<string, unknown> = {};
+    let throughFilter: Prisma.BotEmailMessageWhereInput = {};
     if (input.throughMessageId) {
       const boundary = await this.deps.prisma.botEmailMessage.findFirst({
         where: {
@@ -726,6 +790,7 @@ export class BotMailProvider implements MailProvider {
       }
       throughFilter = {
         AND: [
+          ...threadFilter.AND,
           {
             OR: [
               { receivedAt: { lt: boundary.receivedAt } },
@@ -882,8 +947,8 @@ export class BotMailProvider implements MailProvider {
       // Lock all message rows in this thread so concurrent label replacements serialize cleanly.
       const lockedMessages = await tx.$queryRaw<Array<{ id: string }>>(
         Prisma.sql`
-          SELECT id FROM "bot_email_messages"
-          WHERE "spaceId" = ${actor.spaceId}
+          SELECT id FROM "bot_email_messages" m
+          WHERE ${mailVisibilitySql(actor)} AND "spaceId" = ${actor.spaceId}
             AND "botId" = ${bot.id}
             AND COALESCE("threadId", id) = ${input.threadId}
           ORDER BY id ASC

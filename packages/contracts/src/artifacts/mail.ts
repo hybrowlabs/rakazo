@@ -16,6 +16,8 @@ export const MailMailboxSchema = z.object({
   botId: Id.optional(),
   botColor: z.string().optional(),
   botAvatarSet: z.string().optional(),
+  internalCanSend: z.boolean().optional(),
+  internalDomain: z.string().optional(),
   unreadCount: z.number().int().nonnegative(),
 });
 export type MailMailboxDto = z.infer<typeof MailMailboxSchema>;
@@ -50,6 +52,7 @@ const MailMessageSchema = z.object({
   text: z.string(),
   sent: z.boolean(),
   verified: z.boolean(),
+  internal: z.boolean().optional(),
   readAt: z.string().nullable(),
   archivedAt: z.string().nullable(),
   receivedAt: z.string(),
@@ -125,6 +128,7 @@ export const SendMailInput = z.object({
   subject: z.string().trim().max(500).optional(),
   text: z.string().trim().min(1).max(20_000),
   inReplyToMessageId: Id.optional(),
+  idempotencyKey: z.uuid().optional(),
 });
 export type SendMailInput = z.infer<typeof SendMailInput>;
 

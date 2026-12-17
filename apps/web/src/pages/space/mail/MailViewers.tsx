@@ -1,5 +1,17 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { MailLabelDto, MailMailboxDto, MailThreadDetailDto } from "@rakazo/contracts";
+import {
+  canComposeMail,
+  canSubmitMail,
+  mailSubmission,
+  useMailReply,
+  virtualMailbox,
+} from "@rakazo/chat-ui/hooks";
+import type {
+  MailLabelDto,
+  MailMailboxDto,
+  MailThreadDetailDto,
+  SendMailInput,
+} from "@rakazo/contracts";
 import {
   Badge,
   Button,
@@ -73,6 +85,7 @@ function parseRecipientInput(raw: string): string[] {
 
 export function ThreadViewer({
   detail,
+  mailbox,
   allLabels,
   archivePending,
   readPending,
@@ -86,6 +99,7 @@ export function ThreadViewer({
   replyInputRef,
 }: {
   detail: MailThreadDetailDto;
+  mailbox: MailMailboxDto | undefined;
   allLabels: readonly MailLabelDto[];
   archivePending: boolean;
   readPending: boolean;
@@ -99,35 +113,18 @@ export function ThreadViewer({
   replyInputRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
   const { t } = useLingui();
-  const [replyText, setReplyText] = useState("");
   const latest = detail.messages.at(-1);
-  const lastInbound = [...detail.messages].reverse().find((m) => !m.sent);
-  const defaultReplyTarget = {
-    address: lastInbound?.fromAddress ?? latest?.to[0] ?? "",
-    inReplyToMessageId: lastInbound?.id ?? latest?.id,
-  };
-  const [lockedTarget, setLockedTarget] = useState<{
-    address: string;
-    inReplyToMessageId: string | undefined;
-  } | null>(null);
-  const activeReplyTarget = lockedTarget ?? defaultReplyTarget;
-  const replyToAddress = activeReplyTarget.address;
+  const reply = useMailReply(detail, mailbox);
+  const replyToAddress = reply.address;
   const isArchived = detail.messages.every((m) => m.archivedAt !== null);
   const hasUnread = detail.messages.some((m) => !m.sent && m.readAt === null);
   const currentLabelIds = new Set(detail.labels.map((l) => l.id));
 
   const replySave = useSave({
-    save: (text: string, client) =>
-      client.mail.send({
-        mailboxId: detail.mailboxId,
-        to: [activeReplyTarget.address],
-        text,
-        inReplyToMessageId: activeReplyTarget.inReplyToMessageId,
-      }),
+    save: (input: SendMailInput, client) => client.mail.send(input),
     failed: t`Couldn't send reply`,
     onSaved: () => {
-      setReplyText("");
-      setLockedTarget(null);
+      reply.change("");
       toast.success(t`Reply sent`);
       onSent();
     },
@@ -259,7 +256,11 @@ export function ThreadViewer({
                       {message.fromAddress}
                     </span>
                   ) : null}
-                  {!message.sent && !message.verified ? (
+                  {message.internal ? (
+                    <Badge variant="outline">
+                      <Trans>Internal</Trans>
+                    </Badge>
+                  ) : !message.sent && !message.verified ? (
                     <Badge variant="outline">
                       <Trans>Unverified</Trans>
                     </Badge>
@@ -293,34 +294,31 @@ export function ThreadViewer({
         ))}
       </div>
 
-      {replyToAddress ? (
+      {reply.canReply ? (
         <form
           className="border-t border-border bg-background px-6 py-4"
           onSubmit={(event) => {
             event.preventDefault();
-            const trimmed = replyText.trim();
-            if (!trimmed) return;
-            replySave.run(trimmed);
+            if (replySave.pending || !reply.canReply || !canSubmitMail(mailbox, reply.draft))
+              return;
+            replySave.run(mailSubmission(reply.draft, replySave));
           }}
         >
           <div className="space-y-2">
             <Textarea
               ref={replyInputRef}
               rows={3}
-              value={replyText}
-              onChange={(event) => {
-                const next = event.target.value;
-                setReplyText(next);
-                if (!next) {
-                  setLockedTarget(null);
-                } else if (!lockedTarget) {
-                  setLockedTarget(defaultReplyTarget);
-                }
-              }}
+              value={reply.text}
+              disabled={replySave.pending}
+              onChange={(event) => reply.change(event.target.value)}
               placeholder={t`Reply to ${replyToAddress}…`}
             />
             <div className="flex justify-end">
-              <Button type="submit" size="sm" disabled={replySave.pending || !replyText.trim()}>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={replySave.pending || !canSubmitMail(mailbox, reply.draft)}
+              >
                 <Send className="size-3.5" data-icon="inline-start" />
                 <Trans>Send reply</Trans>
               </Button>
@@ -357,16 +355,7 @@ export function ComposeMailDialog({
   }, [defaultMailboxId]);
 
   const sendSave = useSave({
-    save: (
-      input: {
-        mailboxId: string;
-        to: string[];
-        cc?: string[];
-        subject: string;
-        text: string;
-      },
-      client,
-    ) => client.mail.send(input),
+    save: (input: SendMailInput, client) => client.mail.send(input),
     failed: t`Couldn't send email`,
     onSaved: () => {
       setToRaw("");
@@ -380,9 +369,24 @@ export function ComposeMailDialog({
 
   const toList = parseRecipientInput(toRaw);
   const ccList = parseRecipientInput(ccRaw);
+  const sender = mailboxes.find((m) => m.id === mailboxId);
+  const draft = {
+    mailboxId,
+    to: toList,
+    ...(ccList.length ? { cc: ccList } : {}),
+    subject: subject.trim(),
+    text: text.trim(),
+  };
+  const ready = canSubmitMail(sender, draft);
+  const senders = mailboxes.filter(canComposeMail);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!sendSave.pending) onOpenChange(next);
+      }}
+    >
       <DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-[600px]">
         <DialogHeader>
           <DialogTitle>
@@ -392,18 +396,12 @@ export function ComposeMailDialog({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            if (toList.length === 0 || !subject.trim() || !text.trim()) return;
-            sendSave.run({
-              mailboxId,
-              to: toList,
-              ...(ccList.length > 0 ? { cc: ccList } : {}),
-              subject: subject.trim(),
-              text: text.trim(),
-            });
+            if (!ready || sendSave.pending) return;
+            sendSave.run(mailSubmission(draft, sendSave));
           }}
         >
           <FieldGroup>
-            {mailboxes.length > 1 ? (
+            {senders.length > 1 || (sender && !canComposeMail(sender)) ? (
               <Field>
                 <FieldLabel>
                   <Trans>From</Trans>
@@ -411,12 +409,18 @@ export function ComposeMailDialog({
                 <OptionSelect
                   value={mailboxId}
                   onValueChange={setMailboxId}
-                  options={mailboxes.map((m) => ({
+                  disabled={sendSave.pending}
+                  options={senders.map((m) => ({
                     value: m.id,
                     label: `${m.displayName} (${m.address})`,
                   }))}
                 />
               </Field>
+            ) : null}
+            {sender && virtualMailbox(sender) ? (
+              <p className="text-caption text-muted-foreground">
+                <Trans>Internal mail only</Trans>
+              </p>
             ) : null}
             <Field>
               <FieldLabel>
@@ -426,19 +430,23 @@ export function ComposeMailDialog({
                 value={toRaw}
                 onChange={(event) => setToRaw(event.target.value)}
                 placeholder="name@example.com"
+                disabled={sendSave.pending}
                 required
               />
             </Field>
-            <Field>
-              <FieldLabel>
-                <Trans>Cc</Trans>
-              </FieldLabel>
-              <Input
-                value={ccRaw}
-                onChange={(event) => setCcRaw(event.target.value)}
-                placeholder={t`Optional`}
-              />
-            </Field>
+            {!sender || !virtualMailbox(sender) || ccRaw ? (
+              <Field>
+                <FieldLabel>
+                  <Trans>Cc</Trans>
+                </FieldLabel>
+                <Input
+                  value={ccRaw}
+                  disabled={sendSave.pending}
+                  onChange={(event) => setCcRaw(event.target.value)}
+                  placeholder={t`Optional`}
+                />
+              </Field>
+            ) : null}
             <Field>
               <FieldLabel>
                 <Trans>Subject</Trans>
@@ -446,6 +454,7 @@ export function ComposeMailDialog({
               <Input
                 value={subject}
                 onChange={(event) => setSubject(event.target.value)}
+                disabled={sendSave.pending}
                 required
               />
             </Field>
@@ -457,18 +466,21 @@ export function ComposeMailDialog({
                 rows={6}
                 value={text}
                 onChange={(event) => setText(event.target.value)}
+                disabled={sendSave.pending}
                 required
               />
             </Field>
           </FieldGroup>
           <DialogFooter className="mt-4">
-            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={sendSave.pending}
+              onClick={() => onOpenChange(false)}
+            >
               <Trans>Cancel</Trans>
             </Button>
-            <Button
-              type="submit"
-              disabled={sendSave.pending || toList.length === 0 || !subject.trim() || !text.trim()}
-            >
+            <Button type="submit" disabled={sendSave.pending || !ready}>
               <Send className="size-3.5" data-icon="inline-start" />
               <Trans>Send</Trans>
             </Button>

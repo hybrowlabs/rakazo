@@ -14,6 +14,8 @@ import {
 } from "@rakazo/core";
 import {
   hasActiveComputerControl,
+  INTERNAL_MAIL_DOMAIN,
+  mailAccess,
   mayBeChannelMessage,
   mayCreateBots,
   PrivateChatComputerOffError,
@@ -579,6 +581,7 @@ export async function resolveRunCapabilities(
             id: true,
             clientNonce: true,
             role: true,
+            authorUserId: true,
             blocks: true,
             threadId: true,
           },
@@ -612,7 +615,27 @@ export async function resolveRunCapabilities(
         select: { name: true },
       })
     : null;
-  const botEmail = emailName ? `${emailName.name}@${deps.inboundEmailDomain}` : null;
+  const virtual =
+    !emailName &&
+    parts.records.mailEnabled &&
+    deps.inboundEmailDomain &&
+    deps.email &&
+    bot.internalMailName &&
+    run.userId === bot.userId &&
+    run.trigger === "user" &&
+    !nonOwnerChatRun &&
+    !conversationThread.groupId &&
+    !conversationThread.externalConversationId &&
+    !conversationThread.helperBotId &&
+    !voiceCall &&
+    sourceMessage?.authorUserId === run.userId &&
+    sourceMessage?.threadId === run.threadId &&
+    (await mailAccess(deps.prisma, { userId: run.userId, spaceId: bot.spaceId }))?.enabled;
+  const botEmail = emailName
+    ? `${emailName.name}@${deps.inboundEmailDomain}`
+    : virtual
+      ? `${bot.internalMailName}@${INTERNAL_MAIL_DOMAIN}`
+      : null;
   // The inbox is the owner's mail: read only in their own runs, never in a group or channel, and
   // never for another bot, which may be answering someone else.
   const emailInbox =

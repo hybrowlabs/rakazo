@@ -10,6 +10,7 @@ export function mailRoutes(ctx: RouterContext) {
     prisma: deps.prisma,
     email: deps.email,
     inboundEmailDomain: deps.env?.inboundEmailDomain,
+    notifyPeer: (spaceId) => publishMailChange(spaceId),
   });
 
   const publishMailChange = (spaceId: string) =>

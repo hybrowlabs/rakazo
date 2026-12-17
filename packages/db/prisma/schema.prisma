@@ -36,6 +36,7 @@ model AiDataDecline {
 }
 
 model User {
+  internalMailDiagnostics BotMailSmoke[]
   botTemplateShares BotTemplateShare[]
   oauthClients OauthClient[]
   oauthRefreshTokens OauthRefreshToken[]
@@ -107,6 +108,10 @@ model User {
   /// Allows replies to authenticated incoming senders; never arbitrary outbound recipients.
   botEmailRepliesEnabled      Boolean                      @default(false)
   botEmailAllowedRecipients   String[]                     @default([])
+  /// The one organization whose owned bots may exchange internal email. Null means disabled.
+  botEmailInternalOrgId       String?
+  /// Once enabled, addresses on the configured bot domain stay local even after disable.
+  botEmailLocalOnly           Boolean                      @default(false)
   sessions                    Session[]
   accounts                    Account[]
   scimSubject                 ScimSubject?
@@ -722,6 +727,7 @@ model RateLimit {
 }
 
 model Organization {
+  internalMailDiagnostics BotMailSmoke[]
   id           String              @id
   name         String
   slug         String
@@ -1392,6 +1398,8 @@ model Bot {
   teamChatAmbientEnabled Boolean @default(false)
   teamChatRules          String  @default("")
   crossSpaceCommunication Boolean @default(true)
+  /// Stable internal-only mailbox name. It is not a public email alias.
+  internalMailName      String?           @unique
   dailyCheckIns Boolean @default(true)
   fleetManagement        Boolean @default(true)
   replyMode              String  @default("chat")
@@ -2141,9 +2149,17 @@ model BotEmailMessage {
   readAt       DateTime?
   archivedAt   DateTime?
   handledRunId String?
+  /// Private delivery bindings. Never expose these through mail DTOs.
+  internalPeerBotId String?
+  internalOwnerId   String?
+  internalOrgId     String?
+  internalParentId  String?
+  internalRevoked   Boolean @default(false)
   labels       BotEmailMessageLabel[]
 
   @@unique([botId, key])
+  @@index([internalOwnerId, internalOrgId, internalRevoked])
+  @@index([spaceId, internalRevoked])
   @@index([botId, receivedAt])
   @@index([botId, threadId, receivedAt])
   @@index([botId, messageId])
@@ -2164,6 +2180,28 @@ model EmailLabel {
   @@unique([botId, name])
   @@index([spaceId, botId])
   @@map("email_labels")
+}
+
+/// A one-use, operator-registered acceptance test. It is not a user session.
+model BotMailSmoke {
+  owner          User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  id             String   @id
+  ownerId        String
+  organizationId String
+  charterHash    String
+  botIds         String[]
+  spaceIds       String[]
+  virtualNames   String[]
+  approvalRef    String
+  step           Int      @default(0)
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+
+  @@index([ownerId])
+  @@index([organizationId])
+  @@index([expiresAt])
+  @@map("bot_mail_smoke")
 }
 
 model BotEmailMessageLabel {

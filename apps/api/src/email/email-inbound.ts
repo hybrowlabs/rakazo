@@ -358,7 +358,8 @@ async function saveToInbox(
     standalone: boolean;
   },
 ): Promise<{ id: string; files: InboxFile[]; created: boolean } | null> {
-  const where = { botId_key: { botId: bot.id, key: email.key } };
+  if (/^int-[rs]:/.test(email.key)) return null;
+  const where = { botId_key: { botId: bot.id, key: email.key }, internalOwnerId: null };
   const select = {
     id: true,
     attachments: true,
@@ -383,7 +384,7 @@ async function saveToInbox(
         (email.previousText !== undefined && row.text === email.previousText))
     ) {
       await deps.prisma.botEmailMessage.update({
-        where: { id: row.id },
+        where: { id: row.id, internalOwnerId: null },
         data: {
           fromAddress: row.fromAddress,
           fromName: row.fromName,

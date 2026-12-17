@@ -1,4 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
+import { canComposeMail } from "@rakazo/chat-ui/hooks";
 import type {
   Bot,
   MailFolderView,
@@ -109,7 +110,7 @@ export function MailPage() {
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [layoutMode, setLayoutMode] = useState<MailLayoutMode>(readStoredLayout);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readStoredSidebarCollapsed);
-  const [composing, setComposing] = useState(false);
+  const [composing, setComposing] = useState<string | null>(null);
   const [claimingMailbox, setClaimingMailbox] = useState(false);
   const [creatingLabel, setCreatingLabel] = useState(false);
   const [newLabelName, setNewLabelName] = useState("");
@@ -170,6 +171,7 @@ export function MailPage() {
 
   const activeMailbox: MailMailboxDto | undefined = mailboxes.find((m) => m.id === activeMailboxId);
 
+  const canCompose = canComposeMail(activeMailbox);
   const labelsQuery = useQuery({
     ...queries.mail.labels.list.queryOptions({
       input: { mailboxId: activeMailboxId ?? "" },
@@ -365,9 +367,9 @@ export function MailPage() {
         return;
       }
 
-      if (event.key === "c" && activeMailbox) {
+      if (event.key === "c" && canCompose) {
         event.preventDefault();
-        setComposing(true);
+        setComposing(activeMailboxId);
         return;
       }
 
@@ -469,10 +471,10 @@ export function MailPage() {
                 <Trans>Mail</Trans>
               </SectionHeading>
             </div>
-            {activeMailbox ? (
+            {canCompose ? (
               <Button
                 size="sm"
-                onClick={() => setComposing(true)}
+                onClick={() => setComposing(activeMailboxId)}
                 data-testid="mail-compose-button"
               >
                 <SquarePen className="size-3.5" data-icon="inline-start" />
@@ -512,6 +514,11 @@ export function MailPage() {
             </div>
           ) : null}
 
+          {activeMailbox && !canCompose ? (
+            <p className="px-4 pb-3 text-caption text-muted-foreground">
+              <Trans>Read only</Trans>
+            </p>
+          ) : null}
           <nav
             className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-4"
             aria-label={t`Mail folders`}
@@ -742,13 +749,13 @@ export function MailPage() {
                     </ToggleGroupItem>
                   </IconTooltip>
                 </ToggleGroup>
-                {activeMailbox ? (
+                {canCompose ? (
                   <Button
                     size="icon"
                     variant="secondary"
                     className={sidebarCollapsed ? "" : "md:hidden"}
                     aria-label={t`Compose`}
-                    onClick={() => setComposing(true)}
+                    onClick={() => setComposing(activeMailboxId)}
                   >
                     <SquarePen className="size-4" />
                   </Button>
@@ -827,7 +834,8 @@ export function MailPage() {
                 </div>
               ) : selectedThreadId && threadDetailQuery.data ? (
                 <ThreadViewer
-                  key={selectedThreadId}
+                  key={`${activeThreadMailboxId}:${selectedThreadId}`}
+                  mailbox={mailboxes.find((mailbox) => mailbox.id === activeThreadMailboxId)}
                   detail={threadDetailQuery.data}
                   allLabels={labels}
                   archivePending={archiveSave.pending}
@@ -871,14 +879,16 @@ export function MailPage() {
         </div>
       )}
 
-      {activeMailbox ? (
+      {composing && composing === activeMailboxId && canCompose ? (
         <ComposeMailDialog
-          open={composing}
-          onOpenChange={setComposing}
+          open
+          onOpenChange={(open) => {
+            if (!open) setComposing(null);
+          }}
           mailboxes={mailboxes}
-          defaultMailboxId={activeMailbox.id}
+          defaultMailboxId={composing}
           onSent={() => {
-            setComposing(false);
+            setComposing(null);
             invalidateMail();
           }}
         />

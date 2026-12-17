@@ -127,6 +127,7 @@ export async function resolveInboundThread(
       const matches = await prisma.botEmailMessage.findMany({
         where: {
           botId: input.botId,
+          internalOwnerId: null,
           OR: [{ threadId: { in: taggedIds } }, { id: { in: taggedIds } }],
         },
         select: { id: true, threadId: true },
@@ -159,6 +160,7 @@ export async function resolveInboundThread(
   const matches = await prisma.botEmailMessage.findMany({
     where: {
       botId: input.botId,
+      internalOwnerId: null,
       OR: conditions,
     },
     select: { id: true, threadId: true, messageId: true, receivedAt: true },

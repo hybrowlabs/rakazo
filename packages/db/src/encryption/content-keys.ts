@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import type { KeyProvider, KeyWrapContext, WrappedDataKey } from "@rakazo/adapter-kit";
 import { resolveEncryptionKey } from "@rakazo/core/node/secrets-guard";
@@ -366,6 +367,26 @@ export interface ContentKeyRingOptions {
  * deleted space's key leaves process memory within the TTL.
  */
 export class ContentKeyRing {
+  private readonly pinned = new AsyncLocalStorage<ReadonlyMap<string, DataKey[]>>();
+
+  /** A transaction with pinned keys must never create a key or call a remote key provider. */
+  async withExistingKeys<T>(
+    spaces: string[],
+    work: (versions: Map<string, string>) => Promise<T>,
+  ): Promise<T> {
+    if (!this.encryptWrites) throw new Error("Content encryption is required");
+    const keys = new Map<string, DataKey[]>();
+    const versions = new Map<string, string>();
+    for (const spaceId of new Set(spaces)) {
+      const records = await this.store.forSpace(spaceId);
+      const current = records.at(-1);
+      if (!current) throw new Error("Existing Space key required");
+      keys.set(spaceId, await Promise.all(records.map((record) => this.unwrap(record))));
+      versions.set(spaceId, current.id);
+    }
+    return this.pinned.run(keys, () => work(versions));
+  }
+
   private readonly keys: TtlCache<DataKey>;
   private readonly versions: TtlCache<DataKey[]>;
   private readonly rows = new TtlCache<RowContext>(60 * 60_000, 50_000);
@@ -440,6 +461,12 @@ export class ContentKeyRing {
    * storing a key afterwards.
    */
   async current(spaceId: string, signal?: AbortSignal): Promise<DataKey> {
+    const pinned = this.pinned.getStore();
+    if (pinned) {
+      const key = pinned.get(spaceId)?.at(-1);
+      if (!key) throw new Error("Space key not pinned");
+      return key;
+    }
     const existing = (await this.all(spaceId)).at(-1);
     return existing ?? this.create(spaceId, 1, signal);
   }
@@ -465,6 +492,14 @@ export class ContentKeyRing {
   }
 
   byId(id: string): Promise<DataKey> {
+    const pinned = this.pinned.getStore();
+    if (pinned) {
+      for (const versions of pinned.values()) {
+        const key = versions.find((entry) => entry.id === id);
+        if (key) return Promise.resolve(key);
+      }
+      return Promise.reject(new Error("Content key not pinned"));
+    }
     const cached = this.keys.get(id);
     if (cached) return Promise.resolve(cached);
     return this.once(`key:${id}`, async () => {
