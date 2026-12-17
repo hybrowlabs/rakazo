@@ -32,6 +32,12 @@ describePostgres("BotMailProvider & mail schema (PostgreSQL)", () => {
   const suffix = `${process.pid}-${Date.now()}-${randomBytes(3).toString("hex")}`;
   const users: string[] = [];
   const names: string[] = [];
+  const masterKey = randomBytes(32);
+  const openWorker = () =>
+    createDb(databaseUrl!, {
+      encryptContent: true,
+      keyProvider: new LocalKeyProvider([{ id: "fixture", key: masterKey }]),
+    });
   let db: ReturnType<typeof createDb>;
   let prisma: PrismaClient;
   let system: PrismaClient;
@@ -62,10 +68,7 @@ describePostgres("BotMailProvider & mail schema (PostgreSQL)", () => {
   });
 
   beforeAll(() => {
-    db = createDb(databaseUrl!, {
-      encryptContent: true,
-      keyProvider: new LocalKeyProvider([{ id: "fixture", key: randomBytes(32) }]),
-    });
+    db = openWorker();
     prisma = db.prisma;
     system = asSystem(prisma);
   });
@@ -800,6 +803,127 @@ describePostgres("BotMailProvider & mail schema (PostgreSQL)", () => {
     ).rejects.toThrow(/recipient isn't approved/);
   });
 
+  // Use the same request resolver and effect gate the executor uses, not the direct handler.
+  function gatedMail(ctx: {
+    run: { id: string; spaceId: string; userId: string };
+    bot: { id: string };
+    thread: { id: string };
+    privateMemberUserId: string | null;
+    secrets: string[];
+    deps: { prisma: PrismaClient; email: unknown; inboundEmailDomain: string };
+  }) {
+    const { run } = ctx;
+    return (name: string, args: Record<string, unknown>) =>
+      runAsTenant(run, async () => {
+        const context = {
+          ...ctx,
+          runId: run.id,
+          deps: { ...ctx.deps, events: { append: async () => undefined } },
+          context: { signal: new AbortController().signal },
+          source: { ownerStartedRun: true },
+          tools: {
+            connector: new Map(),
+            connectedPlugins: [],
+            approvedReplays: (await loadApprovedEffects(ctx.deps, run)).approvedEffectReplays,
+          },
+          state: {
+            tainted: false,
+            effects: { consumedIds: new Set(), counts: new Map(), occurrences: [] },
+          },
+          trust: {
+            loadApprovalRules: async () => [],
+            loadAutoReviewPreference: async () => ({ enabled: false, skipApprovals: false }),
+          },
+        } as never;
+        const request = await resolveToolRequest(context, name, args, `call-${name}`);
+        if ("error" in request) throw new Error(request.error);
+        const gate = await gateToolCall(context, request, undefined);
+        return "call" in gate ? emailTools[name]!(context, gate.call) : gate.result;
+      });
+  }
+
+  it("resumes a sealed external approval once on a cold compatible rollback worker with internal delivery off", async () => {
+    vi.stubEnv("BOT_INTERNAL_MAIL_ENABLED", "false");
+    const actor = await signup("rollback");
+    const { bot } = await createBotWithEmail(actor, "Sender");
+    const thread = await system.thread.create({ data: { ...actor, botId: bot.id } });
+    const scope = { ...actor, threadId: thread.id, botId: bot.id };
+    const task = await system.task.create({
+      data: { ...scope, prompt: "fixture", status: "running" },
+    });
+    const run = await system.run.create({
+      data: { ...scope, taskId: task.id, status: "running", trigger: "user" },
+    });
+    const draft = {
+      to: [`${actor.userId}@example.test`],
+      subject: "Check",
+      text: "EXTERNAL-MARKER",
+    };
+    const key = approvalEffectKey(run.id, "send_email", draft);
+    const writer = openWorker();
+    try {
+      await runAsTenant(actor, () =>
+        recordEffect({ prisma: writer.prisma } as never, run, "send_email", key, draft),
+      );
+    } finally {
+      await writer.prisma.$disconnect();
+      await writer.pool.end();
+    }
+    const where = { idempotencyKey: key };
+    const pending = await system.externalEffect.findUniqueOrThrow({ where });
+    expect(pending.status).toBe("intended");
+    expect(typeof pending.request).toBe("string");
+    expect(JSON.stringify(pending)).not.toContain(draft.text);
+    expect(await system.botEmailSend.count({ where: { userId: actor.userId } })).toBe(0);
+
+    // No shared key cache or in-memory draft. Only the compatible, send-disabled release may resume it.
+    const rollback = openWorker();
+    try {
+      const send = vi.fn(async () => undefined);
+      const gated = gatedMail({
+        run,
+        bot,
+        thread,
+        privateMemberUserId: null,
+        secrets: [],
+        deps: { prisma: rollback.prisma, email: { send }, inboundEmailDomain: DOMAIN },
+      });
+      await runAsTenant(actor, () =>
+        rollback.prisma.externalEffect.update({ where, data: { status: "approved" } }),
+      );
+      expect(await gated("send_email", { to: [], text: "" })).toMatchObject({ sent: true });
+      expect(await gated("send_email", draft)).toEqual({ sent: true });
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(draft));
+      expect(await system.externalEffect.findUniqueOrThrow({ where })).toMatchObject({
+        status: "completed",
+        request: {},
+        result: { sent: true },
+      });
+      expect(await system.botEmailMessage.count({ where: { botId: bot.id, sent: true } })).toBe(1);
+      expect(
+        await system.botEmailSend.findMany({
+          where: { userId: actor.userId },
+          select: { recipientCount: true },
+        }),
+      ).toEqual([{ recipientCount: 1 }]);
+      expect(
+        await deliverInternalBotEmail(rollback.prisma, {
+          actorUserId: actor.userId,
+          senderBotId: bot.id,
+          senderSpaceId: actor.spaceId,
+          inboundDomain: DOMAIN,
+          recipient: "unused@bots.invalid",
+          subject: "Off",
+          text: "Off",
+          idempotencyKey: "rpc:off",
+        }),
+      ).toBe("disabled");
+    } finally {
+      await rollback.prisma.$disconnect();
+      await rollback.pool.end();
+    }
+  });
+
   it("checks shared drafts against the stored owner message and limits reads to private runs", async () => {
     const actor = await signup("origin");
     await system.user.update({
@@ -945,34 +1069,7 @@ describePostgres("BotMailProvider & mail schema (PostgreSQL)", () => {
       untrusted: true,
       email: { internal: true, text: "Approved" },
     });
-    // Use the same request resolver and effect gate the executor uses, not the direct handler.
-    const gated = (name: string, args: Record<string, unknown>) =>
-      runAsTenant(actor, async () => {
-        const context = {
-          ...ctx,
-          runId: run.id,
-          deps: { ...ctx.deps, events: { append: async () => undefined } },
-          context: { signal: new AbortController().signal },
-          source: { ownerStartedRun: true },
-          tools: {
-            connector: new Map(),
-            connectedPlugins: [],
-            approvedReplays: (await loadApprovedEffects(ctx.deps, run)).approvedEffectReplays,
-          },
-          state: {
-            tainted: false,
-            effects: { consumedIds: new Set(), counts: new Map(), occurrences: [] },
-          },
-          trust: {
-            loadApprovalRules: async () => [],
-            loadAutoReviewPreference: async () => ({ enabled: false, skipApprovals: true }),
-          },
-        } as never;
-        const request = await resolveToolRequest(context, name, args, `call-${name}`);
-        if ("error" in request) throw new Error(request.error);
-        const gate = await gateToolCall(context, request, undefined);
-        return "call" in gate ? emailTools[name]!(context, gate.call) : gate.result;
-      });
+    const gated = gatedMail(ctx);
     const privateDraft = { ...draft, text: "PRIVATE-MAIL-MARKER" };
     const key = approvalEffectKey(run.id, "send_email", privateDraft);
     const pending = await runAsTenant(actor, () =>

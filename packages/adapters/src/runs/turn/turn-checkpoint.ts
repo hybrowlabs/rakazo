@@ -10,6 +10,7 @@ import {
 } from "../../runtime/context/tool-result-recovery.prompt.js";
 import { READ_TOOL_RESULT } from "../../runtime/context/tool-result-recovery.tool-definition.js";
 import { withoutThinkingFrom } from "../../runtime/thinking-signatures.js";
+import { withoutMailSteps } from "../assembly/reply-snapshot.js";
 import { mailReplayArgs } from "../lifecycle/mail-replay.js";
 import { MAIL_TOOL, mailCall } from "./tool-completion-audit.js";
 
@@ -61,6 +62,7 @@ export interface TurnCheckpoint {
 export function serializeTurnCheckpoint(checkpoint: TurnCheckpoint): string {
   return JSON.stringify({
     ...checkpoint,
+    reply: withoutMailSteps(checkpoint.reply),
     messages: checkpoint.messages.map(savedMessageFilter()),
   });
 }
@@ -168,6 +170,7 @@ export function restoreTurnCheckpoint(
   }
   return {
     ...checkpoint,
+    reply: withoutMailSteps(checkpoint.reply),
     messages:
       checkpoint.provider === model.provider && checkpoint.model === model.id
         ? messages

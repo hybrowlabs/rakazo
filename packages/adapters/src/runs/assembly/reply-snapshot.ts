@@ -1,5 +1,6 @@
 import { MessageBlock, storedImageMimeType, ToolStepCallSchema } from "@rakazo/contracts";
-import { reportJsonColumnOnce, runTurnCheckpointRow } from "@rakazo/db";
+import { isRecord } from "@rakazo/core";
+import { MAIL_TOOL, reportJsonColumnOnce, runTurnCheckpointRow } from "@rakazo/db";
 import { z } from "zod";
 import type { ReplyState } from "./run-context.js";
 
@@ -37,6 +38,32 @@ const ReplySnapshotSchema = z.object({
 });
 export type ReplySnapshot = z.infer<typeof ReplySnapshotSchema>;
 
+/** Legacy replies kept payloads separately from their tool names. Only retain entries
+ * attributable to a non-mail tool. A batch can have several labels for the same ID. */
+export function withoutMailSteps(saved: ReplySnapshot): ReplySnapshot;
+export function withoutMailSteps(saved: unknown): unknown;
+export function withoutMailSteps(saved: unknown): unknown {
+  if (!isRecord(saved) || !Array.isArray(saved.toolStepCalls)) return saved;
+  const allowed = new Map<string, boolean>();
+  if (Array.isArray(saved.toolCalls)) {
+    for (const call of saved.toolCalls) {
+      if (!isRecord(call) || typeof call.executionId !== "string") continue;
+      const { executionId, tool } = call;
+      const safe = typeof tool === "string" && tool !== "use_tool" && !MAIL_TOOL.test(tool);
+      allowed.set(executionId, safe && allowed.get(executionId) !== false);
+    }
+  }
+  const toolStepCalls = saved.toolStepCalls.filter(
+    (entry) => Array.isArray(entry) && allowed.get(entry[0]),
+  );
+  if (toolStepCalls.length === saved.toolStepCalls.length) return saved;
+  const keptResultChars = toolStepCalls.reduce(
+    (sum, entry) => sum + (typeof entry[1]?.result === "string" ? entry[1].result.length : 0),
+    0,
+  );
+  return { ...saved, toolStepCalls, keptResultChars };
+}
+
 /**
  * What a turn handed back between steps, or paused for an answer, approval or takeover, has built
  * of its reply, saved with its checkpoint. The resumed attempt reruns none of those steps, so it
@@ -44,7 +71,7 @@ export type ReplySnapshot = z.infer<typeof ReplySnapshotSchema>;
  */
 export function snapshotReply(reply: ReplyState): ReplySnapshot {
   const shot = reply.latestScreenshot;
-  return {
+  return withoutMailSteps({
     version: 1,
     assembled: reply.assembled,
     currentTextSegment: reply.currentTextSegment,
@@ -78,7 +105,7 @@ export function snapshotReply(reply: ReplyState): ReplySnapshot {
       lastSteeringResetAt: reply.lastSteeringResetAt,
     }),
     turnStartedAtMs: reply.turnStartedAtMs,
-  };
+  });
 }
 
 /**
@@ -88,7 +115,7 @@ export function snapshotReply(reply: ReplyState): ReplySnapshot {
  */
 export function restoreReply(reply: ReplyState, saved: unknown, runId: string): void {
   if (saved === undefined) return;
-  const parsed = ReplySnapshotSchema.safeParse(saved);
+  const parsed = ReplySnapshotSchema.safeParse(withoutMailSteps(saved));
   if (!parsed.success) {
     reportJsonColumnOnce(
       "saved reply of a handed-back turn is unreadable; resuming with an empty reply",

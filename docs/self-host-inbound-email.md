@@ -40,6 +40,28 @@ more than once in one run; the burst limit and daily allowance still apply. In t
 send that reached the server but whose screen update then failed keeps its request key, so an
 identical resend is treated as the earlier one. Change the draft, or send from Mail, to send again.
 
+### Rollout and rollback
+
+On encrypted installations this release seals **ordinary external mail approvals too**, even
+when internal sending is off. Older workers expect an object and cannot resume a sealed draft.
+Before starting **any** new writer, apply the additive migration, drain older workers, and have
+a tested rollback image from the same reviewed revision with `BOT_INTERNAL_MAIL_ENABLED=false`
+forced for every process. Keep the same encryption keys and database. From the first writer
+startup, use only this compatible rollback image, even before enrollment or the first delivery.
+Never restore a legacy worker, clear approvals or convert drafts to plaintext.
+
+Rehearse on staging with internal delivery off: leave an external send pending, switch to the
+rollback image, approve and resume it against a local sink, then retry the same execution.
+Require one sink delivery, one Sent copy and one quota charge. Verify internal sends remain
+disabled and retained history stays access-controlled. Stop rollout if any check fails.
+
+The rolling allowance counts only the last 24 hours. Keyed external reservations (including
+successful sends and uncertain outcomes) stay until account deletion, even after a bot is
+removed. Expect one ledger row and associated index entries per keyed external attempt that
+reserves quota, not per recipient. At ten single-recipient reservations per day that is about
+3,650 rows per account per year. These rows retain the request key and accounting metadata,
+not the draft. Do not prune them by age: a later retry could otherwise deliver again.
+
 ### Operator diagnostic gate
 
 `bot-email-policy.js internal-register <email> <organization-id> <charter-sha256> <approval-ref>

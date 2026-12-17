@@ -3,6 +3,7 @@ import * as Logging from "@rakazo/logging";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
 import { createReplyState } from "../lifecycle/run-progress.js";
+import { restoreTurnCheckpoint, serializeTurnCheckpoint } from "../turn/turn-checkpoint.js";
 import { restoreReply, snapshotReply } from "./reply-snapshot.js";
 
 const freshReply = () =>
@@ -49,6 +50,45 @@ describe("a reply saved with a handed-back turn", () => {
     expect(after.narrationSoFar).toBe("Looking at the files.");
     expect(after.assistantTurnBreakPending).toBe(true);
     expect(after.latestScreenshot).toEqual(before.latestScreenshot);
+  });
+
+  it("drops legacy mail payloads by execution ID on checkpoint save, resume and re-save", async () => {
+    const reply = await freshReply();
+    const legacy = snapshotReply(reply);
+    for (const [executionId, tool] of [
+      ["read", "read_email"],
+      ["draft", "send_email"],
+      ["wrapped", "use_tool"],
+      ["files", "list_files"],
+    ] as const) {
+      legacy.toolCalls.push({ executionId, tool, label: tool });
+      const result = tool === "list_files" ? "a.txt" : "MAIL-MARKER";
+      legacy.toolStepCalls.unshift([
+        executionId,
+        { arguments: JSON.stringify({ value: result }), result },
+      ]);
+      legacy.keptResultChars += result.length;
+    }
+    const turn = {
+      version: 1 as const,
+      systemPrompt: "Test",
+      pendingToolCallId: "pause",
+      messages: [],
+      model: "test",
+      provider: "fixture",
+      reply: legacy,
+    };
+    const model = { provider: turn.provider, id: turn.model };
+    expect(serializeTurnCheckpoint(turn)).not.toContain("MAIL-MARKER");
+    const resumed = restoreTurnCheckpoint(JSON.stringify(turn), model);
+    expect(JSON.stringify(resumed)).not.toContain("MAIL-MARKER");
+    restoreReply(reply, legacy, "run-1");
+    expect([...reply.toolStepCalls.keys()]).toEqual(["files"]);
+    expect(reply.keptResultChars).toBe(5);
+    expect(snapshotReply(reply).toolStepCalls).toEqual([
+      ["files", { arguments: '{"value":"a.txt"}', result: "a.txt" }],
+    ]);
+    expect(legacy.toolStepCalls).toHaveLength(4);
   });
 
   it("keeps the answer allowance, steering limits and turn clock of the saved turn", async () => {
