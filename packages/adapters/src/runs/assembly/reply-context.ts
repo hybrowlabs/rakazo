@@ -12,6 +12,8 @@ import { isPageCardMessage } from "@rakazo/core/message-quote";
 import type { PrismaClient } from "@rakazo/db";
 import { storedMessageBlocks, storedReplyQuotes } from "@rakazo/db";
 import { replyTargetNote } from "../../runtime/context/history-replay.prompt.js";
+import { mapTurnTranscript } from "../../runtime/pi/pi-runtime-transcript.js";
+import { MAIL_TOOL } from "../turn/tool-completion-audit.js";
 
 type QuotedMessage = {
   id: string;
@@ -118,7 +120,15 @@ export function messageToAgentHistorySegments(
 
 /** The runtime's record of the turn a reply ended, when it kept one. */
 export function messageTranscript(message: { toolHistory?: string | null }): string | undefined {
-  return parsedToolHistory(message.toolHistory)?.transcript;
+  const stored = parsedToolHistory(message.toolHistory)?.transcript;
+  return (
+    stored &&
+    mapTurnTranscript(
+      stored,
+      (text) => text,
+      (name) => !MAIL_TOOL.test(name),
+    )
+  );
 }
 
 /** A message's stored tool history, or none when it has none or it cannot be read. */
@@ -126,7 +136,13 @@ function parsedToolHistory(stored: string | null | undefined): ToolHistory | und
   if (!stored) return undefined;
   try {
     const parsed = ToolHistorySchema.safeParse(JSON.parse(stored));
-    return parsed.success ? parsed.data : undefined;
+    if (!parsed.success) return undefined;
+    return {
+      ...parsed.data,
+      steps: parsed.data.steps.map((step) =>
+        step && (MAIL_TOOL.test(step.tool) || step.tool === "use_tool") ? null : step,
+      ),
+    };
   } catch {
     return undefined;
   }

@@ -14,13 +14,14 @@ import {
 } from "@rakazo/core";
 import {
   hasActiveComputerControl,
+  INTERNAL_MAIL_DOMAIN,
+  mailAccess,
   mayBeChannelMessage,
   mayCreateBots,
   PrivateChatComputerOffError,
   parseComputerMode,
 } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
-import { createApprovedEffectReplayQueue } from "../../approvals/approval-effect.js";
 import { appendOutsideText, taskPromptIsOutside } from "../../approvals/review-target-sources.js";
 import { loadGroupContext } from "../../bots/group-handoff.js";
 import { USER_CLOUD_AGENT_KEY_PREFIX } from "../../cloud-agents/cloud-agent-factory.js";
@@ -79,7 +80,7 @@ import { backgroundHelpersAllowed } from "../../tasks/background-helpers.js";
 import { TASK_CATALOG_GUIDANCE } from "../../tasks/task-catalog.prompt.js";
 import { agentConnectionTools } from "../../tools/builtin.tool-definition.js";
 import type { RunExecutorServices, RunHold } from "../lifecycle/run-attempt.js";
-import { APPROVED_EFFECT_REPLAY_ORDER } from "../lifecycle/run-effects.js";
+import { loadApprovedEffects } from "../lifecycle/run-effects.js";
 import { createRunWorkspaceCheckpoint, failRunBeforeTurn } from "../lifecycle/run-lifecycle.js";
 import {
   BUILTIN_AGENT_TOOL_NAMES,
@@ -579,6 +580,7 @@ export async function resolveRunCapabilities(
             id: true,
             clientNonce: true,
             role: true,
+            authorUserId: true,
             blocks: true,
             threadId: true,
           },
@@ -612,7 +614,27 @@ export async function resolveRunCapabilities(
         select: { name: true },
       })
     : null;
-  const botEmail = emailName ? `${emailName.name}@${deps.inboundEmailDomain}` : null;
+  const virtual =
+    !emailName &&
+    parts.records.mailEnabled &&
+    deps.inboundEmailDomain &&
+    deps.email &&
+    bot.internalMailName &&
+    run.userId === bot.userId &&
+    run.trigger === "user" &&
+    !nonOwnerChatRun &&
+    !conversationThread.groupId &&
+    !conversationThread.externalConversationId &&
+    !conversationThread.helperBotId &&
+    !voiceCall &&
+    sourceMessage?.authorUserId === run.userId &&
+    sourceMessage?.threadId === run.threadId &&
+    (await mailAccess(deps.prisma, { userId: run.userId, spaceId: bot.spaceId }))?.enabled;
+  const botEmail = emailName
+    ? `${emailName.name}@${deps.inboundEmailDomain}`
+    : virtual
+      ? `${bot.internalMailName}@${INTERNAL_MAIL_DOMAIN}`
+      : null;
   // The inbox is the owner's mail: read only in their own runs, never in a group or channel, and
   // never for another bot, which may be answering someone else.
   const emailInbox =
@@ -951,12 +973,7 @@ export async function selectRunTools(
   const taskCatalogInstruction = tools.some((tool) => tool.name === "task_catalog")
     ? TASK_CATALOG_GUIDANCE
     : undefined;
-  const approvedEffects = await deps.prisma.externalEffect.findMany({
-    where: { runId, status: "approved" },
-    orderBy: APPROVED_EFFECT_REPLAY_ORDER,
-    select: { kind: true, request: true, idempotencyKey: true },
-  });
-  const approvedEffectReplays = createApprovedEffectReplayQueue(approvedEffects);
+  const { approvedEffects, approvedEffectReplays } = await loadApprovedEffects(deps, run);
   return {
     teammates,
     myChatsAllowed,

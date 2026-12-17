@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import type { KeyProvider, KeyWrapContext, WrappedDataKey } from "@rakazo/adapter-kit";
 import { resolveEncryptionKey } from "@rakazo/core/node/secrets-guard";
@@ -254,6 +255,12 @@ const ROW_CONTEXT: Record<SpaceSource, string> = {
  * immediately, so a rolled-back caller never leaves rows encrypted under a key
  * that does not exist, and key lookups cannot starve the main pool.
  */
+/**
+ * The advisory lock name that orders a new key version against a delivery that seals with the
+ * current one. A rotation takes it exclusively as it inserts; a delivery takes it shared.
+ */
+export const spaceKeyLockName = (spaceId: string) => `space-key:${spaceId}`;
+
 export class PgSpaceKeyStore implements SpaceKeyStore {
   constructor(private readonly db: Queryable) {}
 
@@ -285,14 +292,18 @@ export class PgSpaceKeyStore implements SpaceKeyStore {
     // as a foreign key would, so a deletion either waits and then shreds the new key, or commits
     // first and leaves nothing to insert.
     const [, kind, owner] = /^(user|vault):(.+)$/.exec(record.spaceId) ?? [];
+    // The insert waits for any delivery that has already checked this Space's latest version, so
+    // none seals with a version a committed rotation has replaced.
+    const lock = `(SELECT pg_advisory_xact_lock(hashtextextended($${owner ? 7 : 6}::text, 0))) AS locked`;
+    const lockName = spaceKeyLockName(record.spaceId);
     const { rows } = await this.db.query<SpaceKeyRecord>(
       owner
         ? `WITH owner AS (SELECT 1 FROM ${kind === "user" ? `"user"` : "spaces"} WHERE id = $6 FOR KEY SHARE)
            INSERT INTO space_keys (${COLUMNS}) SELECT $1::text, $2::text, $3::int, $4::text, $5::text
-           FROM owner ON CONFLICT ("spaceId", version) DO NOTHING RETURNING ${COLUMNS}`
-        : `INSERT INTO space_keys (${COLUMNS}) VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT ("spaceId", version) DO NOTHING RETURNING ${COLUMNS}`,
-      owner ? [...values, owner] : values,
+           FROM owner, ${lock} ON CONFLICT ("spaceId", version) DO NOTHING RETURNING ${COLUMNS}`
+        : `INSERT INTO space_keys (${COLUMNS}) SELECT $1::text, $2::text, $3::int, $4::text, $5::text
+           FROM ${lock} ON CONFLICT ("spaceId", version) DO NOTHING RETURNING ${COLUMNS}`,
+      owner ? [...values, owner, lockName] : [...values, lockName],
     );
     if (rows[0]) return rows[0];
     const existing = (await this.forSpace(record.spaceId)).find(
@@ -366,6 +377,26 @@ export interface ContentKeyRingOptions {
  * deleted space's key leaves process memory within the TTL.
  */
 export class ContentKeyRing {
+  private readonly pinned = new AsyncLocalStorage<ReadonlyMap<string, DataKey[]>>();
+
+  /** A transaction with pinned keys must never create a key or call a remote key provider. */
+  async withExistingKeys<T>(
+    spaces: string[],
+    work: (versions: Map<string, string>) => Promise<T>,
+  ): Promise<T> {
+    if (!this.encryptWrites) throw new Error("Content encryption is required");
+    const keys = new Map<string, DataKey[]>();
+    const versions = new Map<string, string>();
+    for (const spaceId of new Set(spaces)) {
+      const records = await this.store.forSpace(spaceId);
+      const current = records.at(-1);
+      if (!current) throw new Error("Existing Space key required");
+      keys.set(spaceId, await Promise.all(records.map((record) => this.unwrap(record))));
+      versions.set(spaceId, current.id);
+    }
+    return this.pinned.run(keys, () => work(versions));
+  }
+
   private readonly keys: TtlCache<DataKey>;
   private readonly versions: TtlCache<DataKey[]>;
   private readonly rows = new TtlCache<RowContext>(60 * 60_000, 50_000);
@@ -440,6 +471,12 @@ export class ContentKeyRing {
    * storing a key afterwards.
    */
   async current(spaceId: string, signal?: AbortSignal): Promise<DataKey> {
+    const pinned = this.pinned.getStore();
+    if (pinned) {
+      const key = pinned.get(spaceId)?.at(-1);
+      if (!key) throw new Error("Space key not pinned");
+      return key;
+    }
     const existing = (await this.all(spaceId)).at(-1);
     return existing ?? this.create(spaceId, 1, signal);
   }
@@ -465,6 +502,14 @@ export class ContentKeyRing {
   }
 
   byId(id: string): Promise<DataKey> {
+    const pinned = this.pinned.getStore();
+    if (pinned) {
+      for (const versions of pinned.values()) {
+        const key = versions.find((entry) => entry.id === id);
+        if (key) return Promise.resolve(key);
+      }
+      return Promise.reject(new Error("Content key not pinned"));
+    }
     const cached = this.keys.get(id);
     if (cached) return Promise.resolve(cached);
     return this.once(`key:${id}`, async () => {

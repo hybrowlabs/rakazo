@@ -451,6 +451,7 @@ export async function loadRunRecords(
     replaysToolHistory,
     ticketBoardEnabled,
     calendarEnabled,
+    mailEnabled: hasLab(effectiveLabs, "mail"),
     collectionsEnabled,
     historySearchBeforeSeq,
     agentEnvironmentInstruction,

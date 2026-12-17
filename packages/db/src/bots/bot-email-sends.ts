@@ -1,39 +1,68 @@
 import { BotEmailRecipientSchema } from "@rakazo/contracts";
-import type { PrismaClient } from "../database/client.js";
+import type { Prisma, PrismaClient } from "../database/client.js";
 import { runAsSystem } from "../database/row-security.js";
+import { INTERNAL_MAIL_DOMAIN } from "./bot-internal-email.js";
+import { lockMailOwner, reserveRecipients } from "./bot-mail-quota.js";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const REASON = "an owner's email sends across their Spaces";
 
 /** Owner-scoped reservations serialize only the short database check, never delivery. */
 export function reserveBotEmailSend(
   prisma: PrismaClient,
-  send: { userId: string; botId: string; recipients: string[]; verifiedReplySender?: string },
+  send: {
+    userId: string;
+    botId: string;
+    recipients: string[];
+    verifiedReplySender?: string;
+    inboundDomain?: string;
+    /** Persist the external side-effect claim with its quota under the owner lock. */
+    sentMessage?: Prisma.BotEmailMessageUncheckedCreateInput;
+  },
   now = new Date(),
-): Promise<{ id: string } | "limit" | "disabled" | "unverified" | "recipient" | "too_many"> {
+): Promise<
+  { id: string } | "limit" | "disabled" | "unverified" | "recipient" | "too_many" | "interrupted"
+> {
   if (!send.recipients.length || send.recipients.length > 10)
     throw new Error("Reserve between one and ten recipients");
-  const since = new Date(now.getTime() - DAY_MS);
   return runAsSystem(REASON, () =>
     prisma.$transaction(async (tx) => {
-      // Previous-release workers use this lock; keep coordinating during rolling deploys.
-      await tx.$queryRaw`
-        SELECT pg_advisory_xact_lock(hashtextextended(${`bot-email-send:${send.userId}`}, 0))::text AS "lock"`;
-      await tx.$queryRaw`
-        SELECT id FROM "user" WHERE id=${send.userId} FOR NO KEY UPDATE`;
-      const owner = await tx.user.findUnique({
-        where: { id: send.userId },
-        select: {
-          email: true,
-          emailVerified: true,
-          deactivatedAt: true,
-          botEmailDailyLimit: true,
-          botEmailRepliesEnabled: true,
-          botEmailAllowedRecipients: true,
-        },
-      });
-      if (!owner || owner.deactivatedAt || owner.botEmailDailyLimit <= 0) return "disabled";
-      if (!owner.emailVerified) return "unverified";
+      const owner = await lockMailOwner(tx, send.userId);
+      if (typeof owner === "string") return owner;
+      const message = send.sentMessage;
+      if (message) {
+        if (
+          message.botId !== send.botId ||
+          !message.sent ||
+          !message.key.startsWith("sent:") ||
+          message.internalOwnerId ||
+          message.internalOrgId ||
+          message.internalPeerBotId ||
+          message.internalParentId ||
+          message.internalRevoked
+        )
+          throw new Error("Invalid external send claim");
+        const owned = await tx.bot.findFirst({
+          where: {
+            id: send.botId,
+            userId: send.userId,
+            spaceId: message.spaceId,
+            archivedAt: null,
+          },
+          select: { id: true },
+        });
+        if (!owned) return "recipient";
+        if (
+          (await tx.botEmailMessage.findUnique({
+            where: { botId_key: { botId: send.botId, key: message.key } },
+            select: { id: true },
+          })) ||
+          (await tx.botEmailSend.findFirst({
+            where: { botId: send.botId, requestKey: message.key },
+            select: { id: true },
+          }))
+        )
+          return "interrupted";
+      }
       const allowed = new Set<string>();
       const addresses = [owner.email, ...owner.botEmailAllowedRecipients];
       if (owner.botEmailRepliesEnabled && send.verifiedReplySender)
@@ -42,30 +71,31 @@ export function reserveBotEmailSend(
         const parsed = BotEmailRecipientSchema.safeParse(address);
         if (parsed.success) allowed.add(parsed.data);
       }
-      if (
-        send.recipients.some((address) => {
-          const parsed = BotEmailRecipientSchema.safeParse(address);
-          return !parsed.success || !allowed.has(parsed.data);
-        })
-      )
-        return "recipient";
+      const domain = send.inboundDomain?.toLowerCase();
+      for (const address of send.recipients) {
+        const parsed = BotEmailRecipientSchema.safeParse(address);
+        if (
+          !parsed.success ||
+          !allowed.has(parsed.data) ||
+          parsed.data.endsWith(`@${INTERNAL_MAIL_DOMAIN}`) ||
+          (owner.botEmailLocalOnly && (!domain || parsed.data.endsWith(`@${domain}`)))
+        )
+          return "recipient";
+      }
       if (send.recipients.length > owner.botEmailDailyLimit) return "too_many";
-      await tx.botEmailSend.deleteMany({ where: { userId: send.userId, sentAt: { lt: since } } });
-      const total = await tx.botEmailSend.aggregate({
-        where: { userId: send.userId },
-        _sum: { recipientCount: true },
-      });
-      if ((total._sum.recipientCount ?? 0) + send.recipients.length > owner.botEmailDailyLimit)
-        return "limit";
-      return tx.botEmailSend.create({
-        data: {
-          userId: send.userId,
-          botId: send.botId,
-          sentAt: now,
-          recipientCount: send.recipients.length,
-        },
-        select: { id: true },
-      });
+      const result = await reserveRecipients(
+        tx,
+        send.userId,
+        send.botId,
+        owner.botEmailDailyLimit,
+        send.recipients.length,
+        now,
+        undefined,
+        message?.key,
+      );
+      if (typeof result === "string") return result === "burst" ? "limit" : result;
+      if (message) await tx.botEmailMessage.create({ data: message, select: { id: true } });
+      return result;
     }),
   );
 }

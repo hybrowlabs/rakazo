@@ -16,6 +16,8 @@ export type MailMailbox = {
   botColor?: string;
   botAvatarSet?: string;
   unreadCount: number;
+  internalCanSend?: boolean;
+  internalDomain?: string;
 };
 
 export type MailLabel = {
@@ -47,6 +49,7 @@ export type MailMessage = {
   text: string;
   sent: boolean;
   verified: boolean;
+  internal?: boolean;
   readAt: string | null;
   archivedAt: string | null;
   receivedAt: string;

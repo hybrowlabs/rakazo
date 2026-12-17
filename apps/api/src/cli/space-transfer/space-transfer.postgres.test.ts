@@ -535,6 +535,62 @@ dbTests("moving Spaces between installs", { timeout: 180_000 }, () => {
     }
   });
 
+  it("refuses to export Spaces that hold internal bot mail, and removes nothing", async () => {
+    const system = asSystem(managed.prisma);
+    const [bot] = await system.bot.findMany({ where: { spaceId: seeded.team }, take: 1 });
+    expect(bot).toBeDefined();
+    const id = randomUUID();
+    await system.botEmailMessage.create({
+      data: {
+        id,
+        spaceId: seeded.team,
+        botId: bot!.id,
+        key: `int-r:${randomUUID()}`,
+        messageId: `<${id}@bots.invalid>`,
+        threadId: id,
+        references: [],
+        fromAddress: "peer@bots.invalid",
+        fromName: "Peer",
+        verified: false,
+        sent: false,
+        to: ["target@bots.invalid"],
+        cc: [],
+        subject: "Internal",
+        text: "Internal",
+        internalOwnerId: ids.a,
+        internalOrgId: seeded.organization,
+      },
+    });
+    try {
+      await expect(exportBundle()).rejects.toThrow("internal bot mail");
+    } finally {
+      await system.botEmailMessage.delete({ where: { id } });
+    }
+    expect((await exportBundle()).length).toBeGreaterThan(0);
+  });
+
+  it("refuses to import a bundle that carries internal bot mail", async () => {
+    const lines = bundle.toString("utf8").trimEnd().split("\n");
+    const first = lines.findIndex((line) => JSON.parse(line).kind === "rows");
+    expect(first).toBeGreaterThan(0);
+    for (const row of [
+      { id: "x", internalOwnerId: "owner" },
+      { id: "x", internalPeerBotId: "bot" },
+      { id: "x", internalOrgId: "organization" },
+      { id: "x", key: "int-r:abc" },
+      { id: "x", key: "int-s:abc" },
+    ]) {
+      const tampered = [
+        ...lines.slice(0, first),
+        JSON.stringify({ kind: "rows", table: "bot_email_messages", rows: [row] }),
+        ...lines.slice(first),
+      ].join("\n");
+      await expect(runImport(destinationKeys, true, Buffer.from(`${tampered}\n`))).rejects.toThrow(
+        "Internal bot mail cannot be imported",
+      );
+    }
+  });
+
   describe("a rehearsal", () => {
     let practice: Buffer;
     let practiceEnd: BundleEnd;

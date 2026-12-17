@@ -92,6 +92,17 @@ export async function importBundle(input: {
     let end: BundleEnd | undefined;
     for await (const record of records) {
       if (record.kind === "rows") {
+        if (
+          record.table === "bot_email_messages" &&
+          (record.rows as Row[]).some(
+            (row) =>
+              row.internalOwnerId != null ||
+              row.internalPeerBotId != null ||
+              row.internalOrgId != null ||
+              /^int-[rs]:/.test(String(row.key)),
+          )
+        )
+          throw new TransferError("Internal bot mail cannot be imported.");
         const plan = TABLE_PLANS[record.table];
         if (!plan || isSkipped(plan))
           throw new TransferError(`The bundle has rows for ${record.table}, which does not move`);

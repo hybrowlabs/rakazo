@@ -1,8 +1,11 @@
 import { useLingui } from "@lingui/react/macro";
+import { canComposeMail, replyReference } from "@rakazo/chat-ui/hooks";
 import type { MailFolderView, MailThreadSummaryDto } from "@rakazo/contracts";
 import { MAIL_FOLDERS } from "@rakazo/contracts";
+import { bestEffort } from "@rakazo/logging/best-effort";
+import * as Clipboard from "expo-clipboard";
 import { Stack, useIsFocused, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   Alert,
   FlatList,
@@ -11,13 +14,16 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { HeaderFilterMenuFallback } from "../../components/native/header-filter-menu";
+import { MailComposeSheet, MailReplyBar } from "../../components/mail/mail-drafts";
+import {
+  HeaderAddButtonFallback,
+  HeaderFilterMenuFallback,
+} from "../../components/native/header-filter-menu";
 import { NativeActionButton } from "../../components/native/native-action-button";
+import { NativeSymbol } from "../../components/native/native-symbol";
 import { EmptyState } from "../../components/ui/empty-state";
 import { LoadFailure } from "../../components/ui/load-failure";
 import { LoadingIndicator } from "../../components/ui/loading-indicator";
@@ -53,7 +59,6 @@ export default function MailScreen() {
   const colorScheme = useResolvedAppearance();
   const styles = useThemedStyles(createStyles);
   const sideInsets = useSideInsets();
-  const insets = useSafeAreaInsets();
   const focused = useIsFocused();
 
   const [selectedMailboxId, setSelectedMailboxId] = useState<string | null>(null);
@@ -62,7 +67,7 @@ export default function MailScreen() {
     mailboxId: string;
     threadId: string;
   } | null>(null);
-  const [replyText, setReplyText] = useState("");
+  const [composeFrom, setComposeFrom] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const mailboxesRead = rpcQuery("mail/mailboxes");
@@ -116,9 +121,8 @@ export default function MailScreen() {
     enabled: Boolean(selectedThread),
   });
 
-  useEffect(() => {
-    setReplyText("");
-  }, [selectedThread?.mailboxId, selectedThread?.threadId]);
+  const activeMailbox = mailboxes.find((mailbox) => mailbox.id === activeMailboxId);
+  const composing = mailboxes.find((mailbox) => mailbox.id === composeFrom);
 
   useSpaceChanges(
     "mail",
@@ -147,18 +151,6 @@ export default function MailScreen() {
     onFailed: (cause) => Alert.alert(t`Mail`, errorText(cause, t`Could not update conversation`)),
   });
 
-  const sendReply = useSave({
-    save: async (
-      input: { mailboxId: string; to: string[]; text: string; inReplyToMessageId?: string },
-      send,
-    ) => {
-      await send("mail/send", input);
-    },
-    stale: [threadsRead.queryKey, threadDetailRead.queryKey],
-    onSaved: () => setReplyText(""),
-    onFailed: (cause) => Alert.alert(t`Mail`, errorText(cause, t`Could not send reply`)),
-  });
-
   const folderLabels: Record<MailFolderView, string> = {
     inbox: t`Inbox`,
     unread: t`Unread`,
@@ -168,7 +160,6 @@ export default function MailScreen() {
 
   const closeThread = useCallback(() => {
     setSelectedThread(null);
-    setReplyText("");
   }, []);
 
   const detail = selectedThread ? threadDetailQuery.data : undefined;
@@ -196,44 +187,57 @@ export default function MailScreen() {
   }, [folder, folderLabels, mailboxes, activeMailboxId]);
 
   const listTitle = mailboxes.length > 0 ? folderLabels[folder] : t`Mail`;
-
+  const headerAction: Parameters<typeof useScreenHeader>[0]["action"] = selectedThread
+    ? detail && latest
+      ? {
+          label: isArchived ? t`Move to inbox` : t`Archive`,
+          prominence: "secondary",
+          disabled: setThreadState.pending,
+          onPress: () =>
+            setThreadState.run({
+              mailboxId: detail.mailboxId,
+              threadId: detail.id,
+              throughMessageId: latest.id,
+              archived: !isArchived,
+            }),
+        }
+      : null
+    : mailboxes.length > 0
+      ? {
+          kind: "menu",
+          label: t`Filter`,
+          symbol:
+            folder === "inbox"
+              ? "line.3.horizontal.decrease.circle"
+              : "line.3.horizontal.decrease.circle.fill",
+          items: filterMenuItems,
+          onSelect: (id) => {
+            if (id.startsWith("folder:")) {
+              const next = id.slice("folder:".length) as MailFolderView;
+              if (MAIL_FOLDERS.includes(next)) setFolder(next);
+            } else if (id.startsWith("mailbox:")) {
+              setSelectedMailboxId(id.slice("mailbox:".length));
+            }
+          },
+          Fallback: HeaderFilterMenuFallback,
+        }
+      : null;
   useScreenHeader({
     title: selectedThread ? detail?.subject || t`Mail` : listTitle,
-    action: selectedThread
-      ? detail && latest
-        ? {
-            label: isArchived ? t`Move to inbox` : t`Archive`,
-            prominence: "secondary",
-            disabled: setThreadState.pending,
-            onPress: () =>
-              setThreadState.run({
-                mailboxId: detail.mailboxId,
-                threadId: detail.id,
-                throughMessageId: latest.id,
-                archived: !isArchived,
-              }),
-          }
-        : null
-      : mailboxes.length > 0
-        ? {
-            kind: "menu",
-            label: t`Filter`,
-            symbol:
-              folder === "inbox"
-                ? "line.3.horizontal.decrease.circle"
-                : "line.3.horizontal.decrease.circle.fill",
-            items: filterMenuItems,
-            onSelect: (id) => {
-              if (id.startsWith("folder:")) {
-                const next = id.slice("folder:".length) as MailFolderView;
-                if (MAIL_FOLDERS.includes(next)) setFolder(next);
-              } else if (id.startsWith("mailbox:")) {
-                setSelectedMailboxId(id.slice("mailbox:".length));
-              }
+    actions: !headerAction
+      ? null
+      : !selectedThread && canComposeMail(activeMailbox)
+        ? [
+            headerAction,
+            {
+              kind: "icon",
+              label: t`Compose`,
+              symbol: "square.and.pencil",
+              onPress: () => setComposeFrom(activeMailboxId),
+              Fallback: HeaderAddButtonFallback,
             },
-            Fallback: HeaderFilterMenuFallback,
-          }
-        : null,
+          ]
+        : [headerAction],
   });
 
   const readerHeaderBack = selectedThread ? (
@@ -287,7 +291,6 @@ export default function MailScreen() {
   }
 
   function openThread(item: MailThreadSummaryDto) {
-    setReplyText("");
     setSelectedThread({ mailboxId: item.mailboxId, threadId: item.id });
     if (item.unread) {
       setThreadState.run({
@@ -366,8 +369,7 @@ export default function MailScreen() {
 
   // Thread reader view
   if (selectedThread) {
-    const lastInbound = detail ? [...detail.messages].reverse().find((m) => !m.sent) : undefined;
-    const replyTo = lastInbound?.fromAddress ?? latest?.to[0] ?? "";
+    const readerMailbox = mailboxes.find((m) => m.id === selectedThread.mailboxId);
 
     return (
       <KeyboardAvoidingView behavior="padding" style={[styles.screen, sideInsets]}>
@@ -390,53 +392,60 @@ export default function MailScreen() {
               keyboardShouldPersistTaps="handled"
             >
               <Text style={styles.subjectTitle}>{detail.subject || t`(No subject)`}</Text>
-              {detail.messages.map((message) => (
-                <View key={message.id} style={styles.messageCard}>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.senderName} numberOfLines={1}>
-                      {message.fromName || message.fromAddress}
+              {detail.messages.map((message) => {
+                const reference = replyReference(readerMailbox, message);
+                return (
+                  <View key={message.id} style={styles.messageCard}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.senderName} numberOfLines={1}>
+                        {message.fromName || message.fromAddress}
+                      </Text>
+                      <Text style={styles.timestamp}>{formatMailTime(message.receivedAt)}</Text>
+                    </View>
+                    {message.internal ? (
+                      <View style={styles.rowBetween}>
+                        <View style={styles.flex}>
+                          <Text style={styles.recipients}>{t`Internal`}</Text>
+                          <Text style={styles.recipients} selectable>
+                            {message.fromAddress}
+                          </Text>
+                        </View>
+                        {reference ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t`Copy reply reference`}
+                            hitSlop={10}
+                            onPress={() =>
+                              void bestEffort(
+                                "copy reply reference",
+                                Clipboard.setStringAsync(reference),
+                              )
+                            }
+                          >
+                            <NativeSymbol
+                              ios="doc.on.doc"
+                              android="copy-outline"
+                              color={native.tertiaryLabel}
+                              size={16}
+                            />
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    ) : null}
+                    <Text style={styles.recipients} numberOfLines={1}>
+                      {`${t`To:`} ${message.to.join(", ")}`}
                     </Text>
-                    <Text style={styles.timestamp}>{formatMailTime(message.receivedAt)}</Text>
+                    <Text style={styles.bodyText}>{message.text}</Text>
                   </View>
-                  <Text style={styles.recipients} numberOfLines={1}>
-                    {`${t`To:`} ${message.to.join(", ")}`}
-                  </Text>
-                  <Text style={styles.bodyText}>{message.text}</Text>
-                </View>
-              ))}
+                );
+              })}
             </ScrollView>
 
-            {replyTo ? (
-              <View style={[styles.replyBar, { paddingBottom: Math.max(12, insets.bottom) }]}>
-                <TextInput
-                  style={styles.replyInput}
-                  value={replyText}
-                  onChangeText={setReplyText}
-                  placeholder={t`Reply to ${replyTo}…`}
-                  multiline
-                />
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={sendReply.pending || !replyText.trim()}
-                  onPress={() => {
-                    const trimmed = replyText.trim();
-                    if (!trimmed) return;
-                    sendReply.run({
-                      mailboxId: detail.mailboxId,
-                      to: [replyTo],
-                      text: trimmed,
-                      inReplyToMessageId: lastInbound?.id ?? latest?.id,
-                    });
-                  }}
-                  style={[
-                    styles.sendButton,
-                    (sendReply.pending || !replyText.trim()) && styles.sendButtonDisabled,
-                  ]}
-                >
-                  <Text style={styles.sendButtonText}>{t`Send`}</Text>
-                </Pressable>
-              </View>
-            ) : null}
+            <MailReplyBar
+              key={`${detail.mailboxId}:${detail.id}`}
+              mailbox={readerMailbox}
+              detail={detail}
+            />
           </>
         ) : null}
       </KeyboardAvoidingView>
@@ -447,6 +456,13 @@ export default function MailScreen() {
   return (
     <View style={[styles.screen, sideInsets]}>
       {readerHeaderBack}
+      {composing && canComposeMail(composing) ? (
+        <MailComposeSheet
+          key={composing.id}
+          mailbox={composing}
+          onClose={() => setComposeFrom(null)}
+        />
+      ) : null}
       {threadsQuery.isPending && !threadsQuery.data ? (
         <View style={styles.center}>
           <LoadingIndicator />
@@ -463,6 +479,19 @@ export default function MailScreen() {
           keyExtractor={(item) => item.id}
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />
+          }
+          ListHeaderComponent={
+            activeMailbox ? (
+              <View style={styles.threadRow}>
+                <Text style={styles.senderName}>{activeMailbox.displayName}</Text>
+                <Text selectable style={styles.recipients}>
+                  {activeMailbox.address}
+                </Text>
+                {!canComposeMail(activeMailbox) ? (
+                  <Text style={styles.recipients}>{t`Read only`}</Text>
+                ) : null}
+              </View>
+            ) : undefined
           }
           ListEmptyComponent={<EmptyState title={t`No conversations`} />}
           renderItem={({ item }) => (
@@ -539,32 +568,5 @@ function createStyles() {
     },
     recipients: { fontSize: 12, color: native.secondaryLabel },
     bodyText: { fontSize: 15, lineHeight: 21, color: native.label },
-    replyBar: {
-      flexDirection: "row",
-      alignItems: "flex-end",
-      gap: 8,
-      padding: 12,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderColor: native.separator,
-    },
-    replyInput: {
-      flex: 1,
-      minHeight: 38,
-      maxHeight: 110,
-      paddingHorizontal: 12,
-      paddingVertical: 8,
-      borderRadius: 10,
-      backgroundColor: native.groupedCell,
-      color: native.label,
-      fontSize: 15,
-    },
-    sendButton: {
-      paddingHorizontal: 14,
-      paddingVertical: 9,
-      borderRadius: 10,
-      backgroundColor: native.label,
-    },
-    sendButtonDisabled: { opacity: 0.4 },
-    sendButtonText: { fontSize: 14, fontWeight: "600", color: native.page },
   });
 }

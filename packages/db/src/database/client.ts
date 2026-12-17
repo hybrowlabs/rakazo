@@ -26,6 +26,31 @@ import { withTextSanitization } from "./text-sanitization.js";
 
 export type Db = PrismaClient;
 
+// Membership is granted only here, to the final wrapped client. No URL or credential is retained.
+const loopbackTestClients = new WeakSet<object>();
+
+export function isLoopbackTestClient(client: object): boolean {
+  return loopbackTestClients.has(client);
+}
+
+function isExplicitLoopbackUrl(connectionString: string): boolean {
+  try {
+    const url = new URL(connectionString);
+    // Reject connection-option overrides such as ?host=remote; do not resolve hostnames.
+    return (
+      ["postgres:", "postgresql:"].includes(url.protocol) &&
+      ["127.0.0.1", "[::1]"].includes(url.hostname) &&
+      !url.search &&
+      process.env.PGHOST === undefined &&
+      process.env.PGHOSTADDR === undefined &&
+      process.env.PGSERVICE === undefined &&
+      process.env.PGSERVICEFILE === undefined
+    );
+  } catch {
+    return false;
+  }
+}
+
 export interface DbClientOptions {
   poolMax?: number;
   applicationName?: string;
@@ -186,6 +211,12 @@ export function createDb(
       rlsBypassKey(connectionString),
     ),
   );
+  if (
+    process.env.NODE_ENV === "test" &&
+    process.env.VERIFY_DATABASE === "1" &&
+    isExplicitLoopbackUrl(connectionString)
+  )
+    loopbackTestClients.add(prisma);
   return { prisma, pool, contentKeys };
 }
 
