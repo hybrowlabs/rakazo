@@ -160,6 +160,8 @@ export interface SandboxProvider {
       homePath: string;
       providerRef?: string;
       providerKind?: ComputerRef["kind"];
+      /** Authoritative computer-row identity, not the actor initiating provision. */
+      computerOwner?: { userId: string; spaceId: string };
       /**
        * When the saved workspace a replacement would restore was read from the computer. A
        * provider that can only bring `providerRef` back from an older snapshot of its own

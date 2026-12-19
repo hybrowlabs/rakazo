@@ -15,6 +15,7 @@ import type {
   ComputerRef,
   PageBrowserCommand,
   PageBrowserResult,
+  SandboxProvider,
 } from "@rakazo/adapter-kit";
 import { COMPUTER_CACHE_ENV } from "@rakazo/core/node/desktop-runtime";
 import { bestEffort } from "@rakazo/logging";
@@ -40,6 +41,8 @@ const CONTAINER_NAME = "computer";
 // Names the bot that owns a computer pod. A pod carrying another bot's value is
 // never reused or replaced.
 const BOT_ID_LABEL = "rakazo-bot-id";
+const OWNER_ID_LABEL = "rakazo-owner-id";
+const SPACE_ID_LABEL = "rakazo-space-id";
 const HOME_VOLUME = "home";
 export interface KubernetesSandboxOptions {
   namespace?: string;
@@ -254,6 +257,8 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     this.memoryLimit = options.memoryLimit?.trim() || undefined;
     this.podAnnotations = { ...options.podAnnotations };
     this.podLabels = { ...options.podLabels };
+    delete this.podLabels[OWNER_ID_LABEL];
+    delete this.podLabels[SPACE_ID_LABEL];
     this.readyTimeoutMs = positiveInteger(options.readyTimeoutMs, DEFAULT_READY_TIMEOUT_MS);
     this.homeClaim = options.homeClaim?.trim() || undefined;
     this.homeColocateNamespace = options.homeColocateNamespace?.trim() || undefined;
@@ -272,15 +277,23 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
   }
 
   async provision(
-    request: {
-      botId: string;
-      homePath: string;
-      providerRef?: string;
-      providerKind?: ComputerRef["kind"];
-    },
+    request: Parameters<SandboxProvider["provision"]>[0],
     context: AdapterContext,
   ): Promise<ComputerRef> {
     context.signal.throwIfAborted();
+    const owner = request.computerOwner;
+    if (owner !== undefined) {
+      for (const value of [owner?.userId, owner?.spaceId]) {
+        if (
+          typeof value !== "string" ||
+          value.length < 1 ||
+          value.length > 63 ||
+          !/^[A-Za-z0-9](?:[-_.A-Za-z0-9]*[A-Za-z0-9])?(?![\s\S])/.test(value)
+        ) {
+          throw new Error("computerOwner requires valid Kubernetes userId and spaceId labels");
+        }
+      }
+    }
     const podName =
       request.providerKind === "kubernetes" && request.providerRef
         ? request.providerRef
@@ -309,7 +322,7 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
         try {
           await this.request(context.signal, (core, options) =>
             core.createNamespacedPod(
-              { namespace: this.namespace, body: this.pod(podName, request.botId) },
+              { namespace: this.namespace, body: this.pod(podName, request.botId, owner) },
               options,
             ),
           );
@@ -431,7 +444,11 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     return this.clientsValue;
   }
 
-  private pod(name: string, botId: string): V1Pod {
+  private pod(
+    name: string,
+    botId: string,
+    owner: Parameters<SandboxProvider["provision"]>[0]["computerOwner"],
+  ): V1Pod {
     const limits = {
       ...(this.cpuLimit ? { cpu: this.cpuLimit } : {}),
       ...(this.memoryLimit ? { memory: this.memoryLimit } : {}),
@@ -447,6 +464,7 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
           ...this.podLabels,
           "app.kubernetes.io/name": "rakazo-computer",
           [BOT_ID_LABEL]: botId,
+          ...(owner ? { [OWNER_ID_LABEL]: owner.userId, [SPACE_ID_LABEL]: owner.spaceId } : {}),
         },
       },
       spec: {

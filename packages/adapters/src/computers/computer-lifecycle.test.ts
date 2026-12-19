@@ -151,6 +151,7 @@ describe("computer provisioning", () => {
           findUniqueOrThrow: vi.fn().mockResolvedValue({
             ...ref,
             userId: "owner-1",
+            spaceId: "owner-space-1",
             homeKey: "bot-1",
             scope: "dedicated",
             state: "stopped",
@@ -180,8 +181,11 @@ describe("computer provisioning", () => {
           dataDir,
         },
         "computer-1",
-        context,
+        { ...context, userId: "actor-1", spaceId: "actor-space-1" },
       );
+      expect(provision.mock.calls[0]?.[0]).toMatchObject({
+        computerOwner: { userId: "owner-1", spaceId: "owner-space-1" },
+      });
       // The computer's owner, not whoever started this run.
       expect(prisma.user.findUnique).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: "owner-1" } }),
