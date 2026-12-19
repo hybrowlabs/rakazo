@@ -160,7 +160,11 @@ describe("KubernetesSandboxProvider", () => {
     expect(script).toContain("computer image is missing required desktop tools");
   });
 
-  it("creates a ready pod with required isolation metadata", async () => {
+  it.each([
+    undefined,
+    { userId: "Owner_1.test", spaceId: "space-1" },
+    { userId: "a", spaceId: "Z".repeat(63) },
+  ])("creates an isolated pod with authoritative owner %j", async (computerOwner) => {
     const readNamespacedPod = vi
       .fn()
       .mockRejectedValueOnce(Object.assign(new Error("missing"), { code: 404 }))
@@ -175,7 +179,11 @@ describe("KubernetesSandboxProvider", () => {
         cpuLimit: "2",
         memoryLimit: "4Gi",
         podAnnotations: { "example.test/policy": "sandbox" },
-        podLabels: { "example.test/tier": "computer" },
+        podLabels: {
+          "example.test/tier": "computer",
+          "rakazo-owner-id": "configured-owner",
+          "rakazo-space-id": "configured-space",
+        },
       },
       {
         core: { readNamespacedPod, createNamespacedPod, deleteNamespacedPod },
@@ -183,12 +191,23 @@ describe("KubernetesSandboxProvider", () => {
       } as unknown as KubernetesSandboxSdk,
     );
 
-    const computer = await provider.provision({ botId: "bot-a", homePath: "/unused" }, context);
+    const computer = await provider.provision(
+      { botId: "bot-a", homePath: "/unused", computerOwner },
+      context,
+    );
 
     expect(computer).toMatchObject({ kind: "kubernetes", botId: "bot-a", fresh: true });
     expect(createNamespacedPod).toHaveBeenCalledOnce();
     const request = createNamespacedPod.mock.calls[0]?.[0];
     expect(request?.namespace).toBe("sandboxes");
+    expect(request?.body.metadata.labels).toEqual({
+      "app.kubernetes.io/name": "rakazo-computer",
+      "example.test/tier": "computer",
+      "rakazo-bot-id": "bot-a",
+      ...(computerOwner
+        ? { "rakazo-owner-id": computerOwner.userId, "rakazo-space-id": computerOwner.spaceId }
+        : {}),
+    });
     expect(request?.body).toMatchObject({
       metadata: {
         annotations: { "example.test/policy": "sandbox" },
@@ -215,6 +234,43 @@ describe("KubernetesSandboxProvider", () => {
       expect.objectContaining({ name: computer.providerRef, namespace: "sandboxes" }),
       expect.anything(),
     );
+  });
+
+  it.each([
+    "",
+    "a".repeat(64),
+    "-owner",
+    "owner-",
+    ".owner",
+    "owner_",
+    "owner/id",
+    "owner id",
+    "ownér",
+    "owner\n",
+    42,
+    null,
+    undefined,
+  ])("rejects invalid or partial computer owner identity %j before pod creation", async (value) => {
+    for (const field of ["userId", "spaceId"]) {
+      const createNamespacedPod = vi.fn();
+      const deleteNamespacedPod = vi.fn();
+      const readNamespacedPod = vi.fn();
+      const provider = providerFor({ createNamespacedPod, deleteNamespacedPod, readNamespacedPod });
+      const computerOwner = { userId: "owner-1", spaceId: "space-1", [field]: value };
+      await expect(
+        provider.provision(
+          {
+            botId: "bot-a",
+            homePath: "/unused",
+            computerOwner: computerOwner as { userId: string; spaceId: string },
+          },
+          context,
+        ),
+      ).rejects.toThrow("computerOwner requires valid Kubernetes userId and spaceId labels");
+      expect(createNamespacedPod).not.toHaveBeenCalled();
+      expect(deleteNamespacedPod).not.toHaveBeenCalled();
+      expect(readNamespacedPod).not.toHaveBeenCalled();
+    }
   });
 
   it("streams stdout and stderr and preserves the remote exit code", async () => {
@@ -300,7 +356,14 @@ describe("KubernetesSandboxProvider", () => {
       readNamespacedPod: vi.fn().mockResolvedValue(readyPod),
       createNamespacedPod: create,
     });
-    const result = await provider.provision({ botId: "bot-a", homePath: "/unused" }, context);
+    const result = await provider.provision(
+      {
+        botId: "bot-a",
+        homePath: "/unused",
+        computerOwner: { userId: "owner-1", spaceId: "space-1" },
+      },
+      context,
+    );
     expect(result.fresh).toBe(false);
     expect(result.providerRef).toMatch(/^rakazo-bot-a-/);
     expect(create).not.toHaveBeenCalled();
