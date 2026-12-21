@@ -3,7 +3,7 @@ import type { JobPublisher, JobQueueOrder, JobWorkerHost } from "@rakazo/adapter
 import { liveModelCatalogEnabled, unwrapEnvFromKeyManager } from "@rakazo/adapters";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import { stopOnShutdownSignals } from "@rakazo/core/node/shutdown-signals";
-import { startWorkerHealth } from "./health.js";
+import { startWorkerHealth, watchWorkerMemory } from "./health.js";
 
 loadRootEnv();
 await unwrapEnvFromKeyManager();
@@ -143,6 +143,7 @@ async function main() {
     process.env.RUN_DRAIN_ENABLED === "true" ? RUN_DRAIN_MS : 0,
   );
   const runs = new RunStarter(realtime, { signal: shutdown.signal });
+  const stopMemoryWatch = watchWorkerMemory(() => runs.activeRuns, shutdown.signal);
   const jobs: JobPublisher & JobQueueOrder =
     inMemoryJobs ?? new RunJobPublisher(prisma, new GraphileJobPublisher(pool, prisma), runs);
   foundation.useJobs(jobs);
@@ -313,7 +314,6 @@ async function main() {
     (stopped ??= (async () => {
       stopping = true;
       shutdown.abort();
-      stopStallWatch();
       try {
         await stopHealth?.();
         await reconciler.stop();
@@ -326,6 +326,8 @@ async function main() {
         // wait is bounded; the process exits right after.
         await Promise.race([bestEffort("close database pool", pool.end()), abortableDelay(10_000)]);
       } finally {
+        stopStallWatch();
+        stopMemoryWatch();
         await analytics?.flush();
         await shutdownPiTelemetry();
         await logger.flush({ timeoutMs: 2_000 });
