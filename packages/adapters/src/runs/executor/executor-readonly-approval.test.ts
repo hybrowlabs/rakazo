@@ -58,7 +58,7 @@ import { approvalRuleCallArgs } from "../tools/run-tools-approval-rules.js";
 import type { TurnCheckpoint } from "../turn/turn-checkpoint.js";
 import { serializeTurnCheckpoint } from "../turn/turn-checkpoint.js";
 import { createRunExecutor } from "./executor.js";
-import { executorDeps, fakeRuntime } from "./executor.test-support.js";
+import { executorDeps, fakeCheckpointWrite, fakeRuntime } from "./executor.test-support.js";
 
 vi.mock("../../computers/computer-lifecycle.js", async (importOriginal) =>
   (await import("./executor.test-support.js")).fakeComputerLifecycle(importOriginal, {
@@ -639,7 +639,7 @@ function fixture({
     externalEffect,
   };
   const transactionalPrisma = Object.assign(prisma, {
-    $executeRaw: vi.fn(async () => 0),
+    $executeRaw: vi.fn(fakeCheckpointWrite(turnCheckpoints)),
     // The settings lock on a fleet bot finds its row; every other raw query finds none.
     $queryRaw: vi.fn(async (sql?: unknown, ...values: unknown[]) => {
       const lockedBot =
