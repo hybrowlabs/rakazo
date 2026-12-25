@@ -46,7 +46,7 @@ import {
   resolveConnectedRunModel,
   resolveModelKey,
 } from "../turn/run-model.js";
-import { executorDeps, fakeRuntime } from "./executor.test-support.js";
+import { executorDeps, fakeCheckpointWrite, fakeRuntime } from "./executor.test-support.js";
 
 const fake = vi.hoisted(() => ({ stream: vi.fn(), unavailable: new Set<string>() }));
 const startComputer = vi.hoisted(() => vi.fn());
@@ -259,7 +259,7 @@ function fixture(runId = "run-1") {
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
     space: { findUnique: vi.fn(async () => null), findFirst: vi.fn(async () => null) },
     $queryRaw: vi.fn(async () => []),
-    $executeRaw: vi.fn(async () => 0),
+    $executeRaw: vi.fn(fakeCheckpointWrite(effects)),
     spaceMember: { findUnique: async () => ({ id: "member-1" }) },
     usageRecord: {
       createMany: vi.fn(async (_input: { data: Array<{ model: string }> }) => ({ count: 1 })),

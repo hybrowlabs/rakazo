@@ -1915,6 +1915,41 @@ describe("MCP connector session cache", () => {
       }
     });
 
+    it("cancels a listing in flight with the run, but not one the server answered", async () => {
+      const answer = mcpFetch({ failNext: false, initializations: 0, ttlMs: 0 });
+      const methods: string[] = [];
+      let hold = false;
+      vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        const body = init?.body ? await new Response(init.body).text() : undefined;
+        const method = body && (JSON.parse(body) as { method: string }).method;
+        if (method) methods.push(method);
+        if (hold && method === "tools/list") return new Promise<Response>(() => undefined);
+        return answer(input, init);
+      });
+      const connector = connectorWith(SERVER);
+      const discover = (run: AbortController) =>
+        connector.discoverTools({ ...(context as object), signal: run.signal } as never);
+      try {
+        await discover(new AbortController());
+        const answered = new AbortController();
+        await discover(answered);
+        answered.abort();
+        await flush();
+        expect(methods).not.toContain("notifications/cancelled");
+
+        hold = true;
+        const run = new AbortController();
+        const listed = methods.length;
+        const pending = discover(run);
+        await vi.waitFor(() => expect(methods.slice(listed)).toContain("tools/list"));
+        run.abort();
+        expect(await pending).toEqual(unavailableOnly());
+        expect(methods).toContain("notifications/cancelled");
+      } finally {
+        await connector.close();
+      }
+    });
+
     it("warns when the server does not list its tools in time", async () => {
       vi.stubGlobal(
         "fetch",
