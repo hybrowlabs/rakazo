@@ -545,7 +545,12 @@ export class McpConnector implements ConnectorProvider {
         let entry: SessionEntry | undefined;
         // Past the deadline this run stops waiting for its own tools/list request only;
         // the session and other calls on it carry on.
+        // The SDK leaves its abort listener attached after the answer, and a composite signal with
+        // a listener lives as long as its sources: link the run's signal by hand and unlink it.
         const listing = new AbortController();
+        const cancelListing = () => listing.abort(context.signal.reason);
+        if (context.signal.aborted) cancelListing();
+        else context.signal.addEventListener("abort", cancelListing, { once: true });
         try {
           let peer: string | undefined;
           const listed = await withDeadline(
@@ -553,7 +558,7 @@ export class McpConnector implements ConnectorProvider {
               entry = this.sessions.get(key);
               peer = session.client.getServerVersion()?.name;
               return session.listTools({
-                signal: AbortSignal.any([context.signal, listing.signal]),
+                signal: listing.signal,
                 refresh: idle || refresh(assignment.serverId, server.slug),
               });
             }),
@@ -676,6 +681,8 @@ export class McpConnector implements ConnectorProvider {
               error,
             );
           return [unavailableTool(server, reason, catalogGroup)];
+        } finally {
+          context.signal.removeEventListener("abort", cancelListing);
         }
       }),
     );
