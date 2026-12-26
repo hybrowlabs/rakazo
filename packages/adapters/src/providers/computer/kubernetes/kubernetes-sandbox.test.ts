@@ -241,6 +241,61 @@ describe("KubernetesSandboxProvider", () => {
       });
     });
 
+    it.each<[string, V1Pod["status"], Record<string, unknown>]>([
+      [
+        "killed for memory",
+        {
+          phase: "Failed",
+          message: "private pod message",
+          containerStatuses: [
+            { name: "sidecar", state: { terminated: { reason: "Completed", exitCode: 0 } } },
+            {
+              name: "computer",
+              state: {
+                terminated: {
+                  reason: "OOMKilled",
+                  exitCode: 137,
+                  message: "private container message",
+                },
+              },
+            },
+          ] as NonNullable<V1Pod["status"]>["containerStatuses"],
+        },
+        { phase: "Failed", containerReason: "OOMKilled", exitCode: 137 },
+      ],
+      [
+        "evicted with no container status",
+        { phase: "Failed", reason: "Evicted", message: "private pod message" },
+        { phase: "Failed", reason: "Evicted" },
+      ],
+    ])("is logged once when %s, however often its delete is tried", async (_end, status, why) => {
+      const dead: V1Pod = {
+        metadata: { uid: "ended", labels: { ...readyPod.metadata?.labels, team: "private-label" } },
+        spec: {
+          containers: [{ name: "computer", env: [{ name: "KEY", value: "private-env" }] }],
+        },
+        status,
+      };
+      const del = vi.fn().mockRejectedValue(new Error("connection reset"));
+      const provider = providerFor(
+        { readNamespacedPod: vi.fn().mockResolvedValue(dead), deleteNamespacedPod: del },
+        refused(),
+      );
+
+      const { events } = await settleMachineCleanup(async () => {
+        await provider.prepare(computer, context).catch(() => undefined);
+        del.mockResolvedValue({ status: "Success" });
+        await provider.prepare(computer, context).catch(() => undefined);
+      });
+
+      expect(del).toHaveBeenCalledTimes(5);
+      const lines = events.filter((event) => event.message === "sandbox.pod_ended");
+      expect(lines).toEqual([
+        expect.objectContaining({ provider: "kubernetes", machineId: "pod", ...why }),
+      ]);
+      expect(JSON.stringify(events)).not.toContain("private");
+    });
+
     it("counts as deleted when a newer pod took its name before the delete", async () => {
       const del = vi.fn().mockRejectedValue(Object.assign(new Error("conflict"), { code: 409 }));
 
@@ -272,14 +327,15 @@ describe("KubernetesSandboxProvider", () => {
           metadata: { uid: "ended", labels: { "rakazo-bot-id": "bot-b" } },
         }),
       ],
-    ])("deletes nothing when its name now has %s", async (_state, pod) => {
+    ])("deletes and logs nothing when its name now has %s", async (_state, pod) => {
       const del = vi.fn();
       const read = vi.fn().mockImplementation(pod).mockResolvedValueOnce(endedPod);
 
-      const { error } = await run(read, del);
+      const { error, events } = await run(read, del);
 
       expect(isSandboxGoneError(error)).toBe(true);
       expect(del).not.toHaveBeenCalled();
+      expect(events.some((event) => event.message === "sandbox.pod_ended")).toBe(false);
     });
   });
 
@@ -743,7 +799,7 @@ describe("KubernetesSandboxProvider", () => {
   });
 
   it.each(["Failed", "Succeeded"])(
-    "deletes terminal %s pods before provisioning",
+    "logs and deletes terminal %s pods before provisioning",
     async (phase) => {
       const terminal = { ...readyPod, status: { phase } } as V1Pod;
       const read = vi
@@ -758,10 +814,16 @@ describe("KubernetesSandboxProvider", () => {
         deleteNamespacedPod: del,
         createNamespacedPod: create,
       });
-      await provider.provision(
-        { botId: "bot-a", homePath: "/unused", providerKind: "kubernetes", providerRef: "pod" },
-        context,
+      const { error, events } = await settleMachineCleanup(() =>
+        provider.provision(
+          { botId: "bot-a", homePath: "/unused", providerKind: "kubernetes", providerRef: "pod" },
+          context,
+        ),
       );
+      expect(error).toBeUndefined();
+      expect(events).toEqual([
+        expect.objectContaining({ message: "sandbox.pod_ended", machineId: "pod", phase }),
+      ]);
       expect(del).toHaveBeenCalledWith(
         expect.objectContaining({ gracePeriodSeconds: 0 }),
         expect.anything(),
@@ -1542,9 +1604,12 @@ describe("KubernetesSandboxProvider", () => {
         .mockRejectedValueOnce(new Error("connection reset"))
         .mockResolvedValue({ status: "Success" });
 
-      const { error, left, pod } = await start(del);
+      const { error, left, events, pod } = await start(del);
 
       expect(error).toEqual(new Error(`Kubernetes pod ${pod} entered phase Failed`));
+      expect(events).toContainEqual(
+        expect.objectContaining({ message: "sandbox.pod_ended", machineId: pod, phase: "Failed" }),
+      );
       expect(del).toHaveBeenCalledTimes(2);
       expect(left).toEqual([]);
     });
