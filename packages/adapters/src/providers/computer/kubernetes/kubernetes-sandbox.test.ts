@@ -973,6 +973,48 @@ describe("KubernetesSandboxProvider", () => {
     ]);
   });
 
+  it.each([
+    ["keeps a finished export", 0],
+    ["reports the computer gone after a failed export", 137],
+  ])("%s when the pod dies before the file list is removed", async (_result, tarCode) => {
+    let pod: V1Pod = readyPod;
+    const exec = vi.fn(async (...args: Parameters<Exec["exec"]>) => {
+      const command = args[3] as string[];
+      const exit = (code: number) =>
+        args[8]?.({
+          status: code === 0 ? "Success" : "Failure",
+          details: { causes: [{ reason: "ExitCode", message: String(code) }] },
+        });
+      if (args[6]) {
+        args[6].resume();
+        args[6].on("end", () => exit(0));
+      } else
+        queueMicrotask(() => {
+          if (command.includes("rm")) {
+            pod = { ...readyPod, status: { phase: "Failed" } };
+            args[8]?.({ status: "Failure", message: 'container not found ("computer")' });
+          } else if (command.includes("tar")) {
+            args[4]?.write(Buffer.concat([...encodeTarEntry("a.txt", Buffer.from("a")), TAR_END]));
+            exit(tarCode);
+          } else {
+            if (command.some((arg) => arg.includes("find . -regextype")))
+              args[4]?.write(findEntryRecord("f", 1, "600", "a.txt"));
+            exit(0);
+          }
+        });
+      return asExecSocket(execSocket());
+    });
+    const provider = providerFor({ readNamespacedPod: vi.fn(async () => pod) }, exec);
+    const paths: string[] = [];
+    const exporting = (async () => {
+      for await (const file of provider.exportWorkspace(computer, context)) paths.push(file.path);
+    })();
+    if (tarCode === 0) await exporting;
+    else await expect(exporting).rejects.toMatchObject({ name: "SandboxNotFoundError" });
+    expect(paths).toEqual(["a.txt"]);
+    expect(pod.status?.phase).toBe("Failed");
+  });
+
   it("imports large files through bounded chunks in one tar exec", async () => {
     const stdinChunks: Buffer[] = [];
     const large = Buffer.alloc(64 * 1024 * 1024, 0xa5);
