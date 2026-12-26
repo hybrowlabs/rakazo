@@ -29,7 +29,10 @@ import {
   READY_PORT,
 } from "../../../computers/sandbox/image-computer-sandbox.js";
 import { deleteUnreferencedMachine } from "../../../computers/sandbox/sandbox-cleanup.js";
-import { computerGoneError } from "../../../computers/sandbox/sandbox-errors.js";
+import {
+  computerGoneError,
+  isSandboxGoneError,
+} from "../../../computers/sandbox/sandbox-errors.js";
 
 const DEFAULT_NAMESPACE = "rakazo-sandboxes";
 // The Compose stack's default image. Pin a digest with KUBERNETES_SANDBOX_COMPUTER_IMAGE in
@@ -399,7 +402,9 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     error: unknown,
     context: AdapterContext,
   ): Promise<unknown> {
-    return this.goneOr(computer, error, context.signal);
+    const failure = await this.goneOr(computer, error, context.signal);
+    if (isSandboxGoneError(failure)) await this.removeEndedPod(computer);
+    return failure;
   }
 
   async stop(computer: ComputerRef, _context: AdapterContext): Promise<void> {
@@ -546,6 +551,26 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     return computerGoneError("Kubernetes", name, error);
   }
 
+  /**
+   * Deletes a gone computer's ended pod, whose disk holds the user's files. Callers forget a gone
+   * computer, so deleting the computer later would not reach the pod. Never rejects: a pod that
+   * could not be deleted is still gone, and the next command or start on it deletes it.
+   */
+  private async removeEndedPod(computer: ComputerRef): Promise<void> {
+    const name = this.podId(computer);
+    await deleteUnreferencedMachine(
+      undefined,
+      { provider: "kubernetes", machineId: name },
+      async (signal) => {
+        const pod = await this.readPod(name, signal);
+        const { uid, labels, deletionTimestamp } = pod?.metadata ?? {};
+        if (!pod || !uid || deletionTimestamp || !isTerminalPod(pod)) return;
+        if (labels?.[BOT_ID_LABEL] !== computer.botId) return;
+        await this.deletePod(name, signal, uid);
+      },
+    );
+  }
+
   private async readPod(name: string, signal: AbortSignal): Promise<V1Pod | undefined> {
     try {
       return await this.request(signal, (core, options) =>
@@ -617,25 +642,31 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     }
   }
 
-  /** Cancellation must not skip cleanup, so a caller passes only a deadline of its own. */
+  /**
+   * Cancellation must not skip cleanup, so a caller passes only a deadline of its own. With `uid`,
+   * a newer pod that took the name is left alone.
+   */
   private async deletePod(
     name: string,
     signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    uid?: string,
   ): Promise<void> {
+    const deletion = { gracePeriodSeconds: 0, propagationPolicy: "Background" };
     try {
       await this.request(signal, (core, options) =>
         core.deleteNamespacedPod(
           {
             name,
             namespace: this.namespace,
-            gracePeriodSeconds: 0,
-            propagationPolicy: "Background",
+            // Kubernetes ignores the query options of a delete that has a body.
+            ...(uid ? { body: { ...deletion, preconditions: { uid } } } : deletion),
           },
           options,
         ),
       );
     } catch (error) {
-      if (!isApiStatus(error, 404)) throw error;
+      // A conflict means the name belongs to another pod now, so the one with this uid is gone.
+      if (!isApiStatus(error, 404) && !(uid && isApiStatus(error, 409))) throw error;
     }
   }
 
@@ -752,11 +783,14 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
         ]);
       }
       yield* channel.drain();
-      const { failure } = channel;
+      let { failure } = channel;
       if (failure) {
         if (failure instanceof Error && /Unexpected server response: 404\b/.test(failure.message)) {
-          throw await this.goneOr(computer, failure, signal);
+          failure = await this.goneOr(computer, failure, signal);
         }
+        // Not before the exec ends: a slow delete would run into the command's timeout and hide
+        // that the computer is gone.
+        if (isSandboxGoneError(failure)) await this.removeEndedPod(computer);
         throw failure;
       }
     } finally {
