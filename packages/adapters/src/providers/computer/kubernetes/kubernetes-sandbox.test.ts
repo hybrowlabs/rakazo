@@ -136,6 +136,70 @@ describe("KubernetesSandboxProvider", () => {
     );
   });
 
+  describe("when Kubernetes reports a failure without an exit code", () => {
+    const status = {
+      status: "Failure",
+      message: 'container not found ("computer")',
+      reason: "InternalError",
+      code: 500,
+    };
+    const failedExec = () =>
+      vi.fn(async (...args: Parameters<Exec["exec"]>) => {
+        queueMicrotask(() => args[8]?.(status));
+        return asExecSocket(execSocket());
+      });
+    const run = async (readNamespacedPod: KubernetesSandboxSdk["core"]["readNamespacedPod"]) => {
+      const events: ProcessEvent[] = [];
+      for await (const event of providerFor({ readNamespacedPod }, failedExec()).execute(
+        computer,
+        { argv: ["true"] },
+        context,
+      ))
+        events.push(event);
+      return events;
+    };
+
+    it.each([
+      ["missing", undefined],
+      ["failed", { status: { phase: "Failed" } }],
+      ["succeeded", { status: { phase: "Succeeded" } }],
+      ["deleting", { ...readyPod, metadata: { deletionTimestamp: new Date() } }],
+    ])("reports a %s pod as a computer that is gone", async (_state, pod) => {
+      const failure = await run(
+        pod
+          ? vi.fn().mockResolvedValue(pod)
+          : vi.fn().mockRejectedValue(Object.assign(new Error("missing"), { code: 404 })),
+      ).catch((error: unknown) => error);
+
+      expect(isSandboxGoneError(failure)).toBe(true);
+      expect((failure as Error).cause).toMatchObject({ message: status.message });
+    });
+
+    it.each([
+      ["is running", vi.fn().mockResolvedValue(readyPod)],
+      ["cannot be read", vi.fn().mockRejectedValue(new Error("API unavailable"))],
+    ])("keeps exit code 1 when the pod %s", async (_state, readNamespacedPod) => {
+      await expect(run(readNamespacedPod)).resolves.toEqual([{ type: "exit", code: 1 }]);
+      expect(readNamespacedPod).toHaveBeenCalledOnce();
+    });
+
+    it("keeps a cancellation that arrives during the pod check", async () => {
+      const controller = new AbortController();
+      const readNamespacedPod = vi.fn(() => {
+        controller.abort();
+        return new Promise<V1Pod>(() => {});
+      });
+      const events: ProcessEvent[] = [];
+      for await (const event of providerFor({ readNamespacedPod }, failedExec()).execute(
+        computer,
+        { argv: ["true"] },
+        { ...context, signal: controller.signal },
+      ))
+        events.push(event);
+      expect(events.at(-1)).toEqual({ type: "exit", code: 130 });
+    });
+  });
+
   it("validates the immutable computer image without package installation", async () => {
     const exec = successfulExec();
     const provider = providerFor({}, exec);
@@ -292,13 +356,8 @@ describe("KubernetesSandboxProvider", () => {
         onerror: null,
       } as unknown as Awaited<ReturnType<Exec["exec"]>>;
     });
-    const provider = new KubernetesSandboxProvider(
-      {},
-      {
-        core: {} as KubernetesSandboxSdk["core"],
-        exec: { exec },
-      },
-    );
+    const readNamespacedPod = vi.fn();
+    const provider = providerFor({ readNamespacedPod }, exec);
     const computer: ComputerRef = {
       id: "pod",
       botId: "bot-a",
@@ -320,6 +379,7 @@ describe("KubernetesSandboxProvider", () => {
       { type: "stderr", data: "err" },
       { type: "exit", code: 7 },
     ]);
+    expect(readNamespacedPod).not.toHaveBeenCalled();
     expect(exec).toHaveBeenCalledWith(
       "rakazo-sandboxes",
       "pod",
@@ -707,19 +767,6 @@ describe("KubernetesSandboxProvider", () => {
         .join(""),
     ).toBe("err-tail");
     expect(events.at(-1)).toEqual({ type: "exit", code: 0 });
-  });
-
-  it("falls back to exit code 1 when Kubernetes omits an exit code", async () => {
-    const exec = vi.fn(async (...args: Parameters<Exec["exec"]>) => {
-      queueMicrotask(() => args[8]?.({ status: "Failure" }));
-      return { close: vi.fn(), onclose: null, onerror: null } as unknown as Awaited<
-        ReturnType<Exec["exec"]>
-      >;
-    });
-    const events = [];
-    for await (const event of providerFor({}, exec).execute(computer, { argv: ["false"] }, context))
-      events.push(event);
-    expect(events.at(-1)).toEqual({ type: "exit", code: 1 });
   });
 
   it("preserves the timeout command's 124 exit fallback", async () => {

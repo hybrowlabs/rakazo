@@ -399,14 +399,7 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     error: unknown,
     context: AdapterContext,
   ): Promise<unknown> {
-    let pod: V1Pod | undefined;
-    try {
-      pod = await this.readPod(this.podId(computer), context.signal);
-    } catch {
-      return error;
-    }
-    if (pod && !isTerminalPod(pod) && !pod.metadata?.deletionTimestamp) return error;
-    return computerGoneError("Kubernetes", this.podId(computer), error);
+    return this.goneOr(computer, error, context.signal);
   }
 
   async stop(computer: ComputerRef, _context: AdapterContext): Promise<void> {
@@ -534,6 +527,25 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     return computer.providerRef || computer.id;
   }
 
+  /**
+   * `error`, or a gone error caused by it once the pod is confirmed missing, ended or being
+   * deleted. An API that cannot answer never marks a computer gone: its unsaved files would be lost.
+   */
+  private async goneOr(
+    computer: ComputerRef,
+    error: unknown,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    const name = this.podId(computer);
+    try {
+      const pod = await this.readPod(name, signal);
+      if (pod && !isTerminalPod(pod) && !pod.metadata?.deletionTimestamp) return error;
+    } catch {
+      return error;
+    }
+    return computerGoneError("Kubernetes", name, error);
+  }
+
   private async readPod(name: string, signal: AbortSignal): Promise<V1Pod | undefined> {
     try {
       return await this.request(signal, (core, options) =>
@@ -653,6 +665,8 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     // Abort, timeout and failure have already ended the channel and do not wait here.
     let terminalCode: number | undefined;
     let terminalIsStatus = false;
+    // Kubernetes accepts an exec into a dead container, then reports a failure with no exit code.
+    let commandNotRun: Error | undefined;
     const finishWhenFlushed = (code: number, fromStatus: boolean) => {
       if (channel.done) return;
       if (terminalCode !== undefined) {
@@ -669,7 +683,11 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
       for (const stream of streams) {
         if (!stream.destroyed && !stream.writableEnded) stream.end();
       }
-      void Promise.all(streams.map((stream) => whenStreamRead(stream))).then(() => {
+      void Promise.all(streams.map((stream) => whenStreamRead(stream))).then(async () => {
+        if (commandNotRun && !channel.done) {
+          const error = await this.goneOr(computer, commandNotRun, signal);
+          if (error !== commandNotRun) fail(error);
+        }
         if (!channel.done && terminalCode !== undefined) channel.finish(terminalCode);
       });
     };
@@ -693,7 +711,13 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
             stderr ?? null,
             stdinSink ?? null,
             tty,
-            (status) => finishWhenFlushed(exitCode(status), true),
+            (status) => {
+              const code = exitCode(status);
+              if (code === undefined) {
+                commandNotRun = new Error(status.message || "Kubernetes reported no exit code");
+              }
+              finishWhenFlushed(code ?? 1, true);
+            },
           ),
         );
         await Promise.race([
@@ -731,15 +755,7 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
       const { failure } = channel;
       if (failure) {
         if (failure instanceof Error && /Unexpected server response: 404\b/.test(failure.message)) {
-          let pod: V1Pod | undefined;
-          try {
-            pod = await this.readPod(this.podId(computer), signal);
-          } catch {
-            throw failure;
-          }
-          if (!pod || isTerminalPod(pod) || pod.metadata?.deletionTimestamp) {
-            throw computerGoneError("Kubernetes", this.podId(computer), failure);
-          }
+          throw await this.goneOr(computer, failure, signal);
         }
         throw failure;
       }
@@ -808,11 +824,12 @@ function isTerminalPod(pod: V1Pod): boolean {
   return pod.status?.phase === "Failed" || pod.status?.phase === "Succeeded";
 }
 
-function exitCode(status: V1Status): number {
+/** The command's exit code, or undefined when Kubernetes reports a failure without one. */
+function exitCode(status: V1Status): number | undefined {
   if (status.status === "Success") return 0;
   const cause = status.details?.causes?.find((entry) => entry.reason === "ExitCode");
   const code = Number(cause?.message);
-  return Number.isSafeInteger(code) && code >= 0 && code <= 255 ? code : 1;
+  return Number.isSafeInteger(code) && code >= 0 && code <= 255 ? code : undefined;
 }
 
 function isApiStatus(error: unknown, code: number): boolean {

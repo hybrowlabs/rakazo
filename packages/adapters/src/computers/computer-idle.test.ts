@@ -23,6 +23,7 @@ import {
   fakeBoatProvider,
 } from "../providers/computer/boat/boat-sandbox.test-support.js";
 import { e2bCreateOptions } from "../providers/computer/e2b/e2b-sandbox.js";
+import { providerFor } from "../providers/computer/kubernetes/kubernetes-sandbox.test-support.js";
 import { HomeSaveConflictError } from "../storage/home-object-store.js";
 import {
   ABANDONED_SUSPEND_CLAIM_MS,
@@ -997,6 +998,34 @@ describe("sandbox idle", () => {
     expect(harness.sandbox.stop).not.toHaveBeenCalled();
     expect(harness.jobs.enqueue).not.toHaveBeenCalled();
     expect(goneRuns(harness)).toEqual([harness.computer.id]);
+  });
+
+  it.each([
+    ["within", () => new Date()],
+    ["past", () => new Date(0)],
+  ])("stops a dead Kubernetes pod %s its active limit", async (_limit, runningSince) => {
+    const sink = createTestSink();
+    installLogger(createLogger({ service: "test", sinks: [sink] }));
+    const harness = idleHarness({ runningSince: runningSince() });
+    harness.computer.kind = "kubernetes";
+    const sandbox = providerFor(
+      { readNamespacedPod: vi.fn().mockResolvedValue({ status: { phase: "Failed" } }) },
+      vi.fn(async (...args) => {
+        queueMicrotask(() =>
+          args[8]?.({ status: "Failure", message: 'container not found ("computer")', code: 500 }),
+        );
+        return { close: vi.fn() } as never;
+      }),
+    );
+
+    await sleepComputerIfIdle({ ...harness.deps, sandbox }, harness.computer.id);
+
+    expect(harness.computer.state).toBe("stopped");
+    expect(harness.computer.providerRef).toBeNull();
+    expect(harness.computer.homeRevision).toBe("rev-before");
+    expect(harness.home.commit).not.toHaveBeenCalled();
+    expect(harness.jobs.enqueue).not.toHaveBeenCalled();
+    expect(sink.events.some((event) => event.message === "computer.stuck")).toBe(false);
   });
 
   it("notes when the provider last reported the computer running", async () => {
