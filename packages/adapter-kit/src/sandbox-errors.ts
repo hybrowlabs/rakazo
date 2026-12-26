@@ -3,6 +3,7 @@ import {
   COMPUTER_DAMAGED_ERROR,
   COMPUTER_PROVIDER_UNAVAILABLE_ERROR,
   COMPUTER_RATE_LIMIT_ERROR,
+  COMPUTER_SLOTS_FULL_ERROR,
   COMPUTER_START_FAILED_ERROR,
 } from "@rakazo/contracts";
 
@@ -11,10 +12,24 @@ export class SandboxRateLimitError extends Error {
   readonly code = "SANDBOX_RATE_LIMITED";
   /** How long the provider asked to wait before trying again, when it said. */
   readonly retryAfterMs: number | undefined;
-  constructor(options?: { cause?: unknown; retryAfterMs?: number }) {
-    super(COMPUTER_RATE_LIMIT_ERROR, options);
+  constructor(
+    options?: { cause?: unknown; retryAfterMs?: number },
+    message = COMPUTER_RATE_LIMIT_ERROR,
+  ) {
+    super(message, options);
     this.name = "SandboxRateLimitError";
     this.retryAfterMs = options?.retryAfterMs;
+  }
+}
+
+/**
+ * The provider already runs as many computers as it allows, so it created nothing. A slot frees
+ * when another computer sleeps, so a run waits for one before it fails with this.
+ */
+export class SandboxSlotsFullError extends SandboxRateLimitError {
+  constructor(options?: { cause?: unknown }) {
+    super(options, COMPUTER_SLOTS_FULL_ERROR);
+    this.name = "SandboxSlotsFullError";
   }
 }
 

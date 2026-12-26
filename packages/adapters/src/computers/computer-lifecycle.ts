@@ -13,6 +13,7 @@ import {
   SandboxAllowanceUsedError,
   SandboxRateLimitError,
   SandboxSizeUnavailableError,
+  SandboxSlotsFullError,
   SandboxUnavailableError,
   SandboxUnresponsiveError,
 } from "@rakazo/adapter-kit";
@@ -795,6 +796,13 @@ export async function provisionComputer(
       provisioned.providerRef === existing.providerRef &&
       provisioned.kind === existing.kind &&
       (existing.state === "stopped" || existing.state === "suspended");
+    // With no slot nothing was created, so the computer is as it was. An abandoned claim is not
+    // put back: it would look live again and hold off the next start.
+    const untouched =
+      error instanceof SandboxSlotsFullError &&
+      !provisioned &&
+      existing.state !== "booting" &&
+      existing.state !== "suspending";
     let released = false;
     try {
       await deps.prisma.$transaction(async (tx) => {
@@ -810,7 +818,7 @@ export async function provisionComputer(
             state:
               damaged || ((reconnecting || rollbackError) && unsafeStop)
                 ? "quarantined"
-                : parkedAgain
+                : parkedAgain || untouched
                   ? existing.state
                   : reconnecting && !existing.restorePending && !incomplete
                     ? "running"

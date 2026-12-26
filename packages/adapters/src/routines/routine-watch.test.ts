@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SandboxSlotsFullError } from "@rakazo/adapter-kit";
 import { encodeLoginSecret, RoutineWatchSchema } from "@rakazo/contracts";
 import { installAuditEventStore, PRIVATE_CHAT_COMPUTER_OFF } from "@rakazo/db";
 import * as Logging from "@rakazo/logging";
@@ -696,21 +697,22 @@ describe("tickRoutineWatch", () => {
     expect(tick.run && tick.note).toContain(ROUTINE_APP_DATA_NOTE);
   });
 
-  it.each([new ComputerBusyError(), new DOMException("timed out", "TimeoutError")])(
-    "retries temporary provisioning conflicts without losing the baseline",
-    async (error) => {
-      const { deps, routine, updateMany, messages } = setup({});
-      routine.watch = { kind: "files", paths: ["inbox"] } as unknown as typeof routine.watch;
-      vi.mocked(provisionComputer).mockRejectedValueOnce(error);
-      await tickRoutineWatch(deps, routine, target, scheduledAt);
-      expect(updateMany).toHaveBeenCalledWith(
-        expect.objectContaining({ data: { nextRunAt: expect.any(Date) } }),
-      );
-      expect(deps.jobs.enqueue).toHaveBeenCalledOnce();
-      expect(deps.jobs.cancel).not.toHaveBeenCalled();
-      expect(messages).toEqual([]);
-    },
-  );
+  it.each([
+    new ComputerBusyError(),
+    new SandboxSlotsFullError(),
+    new DOMException("timed out", "TimeoutError"),
+  ])("retries temporary provisioning conflicts without losing the baseline", async (error) => {
+    const { deps, routine, updateMany, messages } = setup({});
+    routine.watch = { kind: "files", paths: ["inbox"] } as unknown as typeof routine.watch;
+    vi.mocked(provisionComputer).mockRejectedValueOnce(error);
+    await tickRoutineWatch(deps, routine, target, scheduledAt);
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { nextRunAt: expect.any(Date) } }),
+    );
+    expect(deps.jobs.enqueue).toHaveBeenCalledOnce();
+    expect(deps.jobs.cancel).not.toHaveBeenCalled();
+    expect(messages).toEqual([]);
+  });
 
   it("checks a private chat's watch on that member's own computer", async () => {
     const { deps, routine } = setup({});

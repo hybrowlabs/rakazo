@@ -9,7 +9,7 @@ import type {
   SandboxProvider,
   SecretStore,
 } from "@rakazo/adapter-kit";
-import { routineJobKey, routineWakeupJob } from "@rakazo/adapter-kit";
+import { routineJobKey, routineWakeupJob, SandboxSlotsFullError } from "@rakazo/adapter-kit";
 import type { RoutineWatch, RoutineWatchState, StoredRoutineWatchState } from "@rakazo/contracts";
 import {
   ROUTINE_WATCH_MIN_MINUTES,
@@ -110,7 +110,7 @@ const WORKSPACE = "/home/rakazo";
 const CHECK_TIMEOUT_MS = 60_000;
 /** Starting a stopped computer can take longer than a check; it gets its own budget. */
 const PROVISION_TIMEOUT_MS = 5 * 60_000;
-/** A busy or still-booting computer is tried again this soon, not counted as a failure. */
+/** A computer that is busy, booting or without a free slot is tried again this soon, not failed. */
 const RETRY_AFTER_MS = 60_000;
 const MAX_DETAIL = 1_500;
 
@@ -414,7 +414,12 @@ async function readComputer(
       }),
     );
   } catch (error) {
-    if (error instanceof ComputerBusyError || isAbortError(error) || isTimeoutError(error)) {
+    if (
+      error instanceof ComputerBusyError ||
+      error instanceof SandboxSlotsFullError ||
+      isAbortError(error) ||
+      isTimeoutError(error)
+    ) {
       throw new RoutineWatchRetry();
     }
     throw new RoutineWatchError(`Could not start the bot's computer: ${errorText(error)}`);

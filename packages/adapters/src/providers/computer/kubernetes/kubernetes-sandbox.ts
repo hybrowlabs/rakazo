@@ -17,6 +17,7 @@ import type {
   PageBrowserResult,
   SandboxProvider,
 } from "@rakazo/adapter-kit";
+import { SandboxSlotsFullError } from "@rakazo/adapter-kit";
 import { COMPUTER_CACHE_ENV } from "@rakazo/core/node/desktop-runtime";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import type { RawExecEvent } from "../../../computers/sandbox/exec-computer.js";
@@ -334,6 +335,7 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
           );
           fresh = true;
         } catch (error) {
+          if (isQuotaFull(error)) throw new SandboxSlotsFullError({ cause: error });
           if (!isApiStatus(error, 409)) {
             // A failed request can still have created the pod. Reconcile independently of
             // run cancellation so an accepted create enters the normal failed-start cleanup.
@@ -897,6 +899,16 @@ function exitCode(status: V1Status): number | undefined {
 function isApiStatus(error: unknown, code: number): boolean {
   // ApiException carries the HTTP status as `code`.
   return typeof error === "object" && error !== null && "code" in error && error.code === code;
+}
+
+/**
+ * Whether a full ResourceQuota refused the request. Missing permissions are a 403 too, with the
+ * same reason, so only the message in the response body tells them apart.
+ */
+function isQuotaFull(error: unknown): boolean {
+  if (!isApiStatus(error, 403)) return false;
+  const { body } = error as { body?: unknown };
+  return typeof body === "string" && body.includes("exceeded quota:");
 }
 
 function positiveInteger(value: number | undefined, fallback: number): number {

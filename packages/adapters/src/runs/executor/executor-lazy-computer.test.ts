@@ -3,10 +3,15 @@ import {
   SandboxDamagedError,
   SandboxProviderAccountError,
   SandboxRateLimitError,
+  SandboxSlotsFullError,
   SandboxUnresponsiveError,
 } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import { COMPUTER_DAMAGED_ERROR, COMPUTER_START_FAILED_ERROR } from "@rakazo/contracts";
+import {
+  COMPUTER_DAMAGED_ERROR,
+  COMPUTER_SLOTS_FULL_ERROR,
+  COMPUTER_START_FAILED_ERROR,
+} from "@rakazo/contracts";
 import { deferred, flush } from "@rakazo/core/test-async";
 import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1012,6 +1017,54 @@ describe("run computer provisioning", () => {
       expect(enqueue).not.toHaveBeenCalled();
     },
   );
+
+  describe("while every computer slot is in use", () => {
+    const MINUTE = 60_000;
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("waits past an idle computer's sleep, then goes on with the same turn", async () => {
+      const freeAt = Date.now() + 12 * MINUTE;
+      provisionComputer.mockImplementation(async () => {
+        if (Date.now() < freeAt) throw new SandboxSlotsFullError();
+        return COMPUTER;
+      });
+
+      const running = runRoutine([{ name: "list_files", args: { path: "" } }]);
+      await vi.advanceTimersByTimeAsync(13 * MINUTE);
+      const { finalizeRun, runtimeRun, enqueue } = await running;
+
+      expect(finalizeRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ outcome: "completed" }),
+      );
+      expect(runtimeRun).toHaveBeenCalledOnce();
+      expect(continueJobs(enqueue)).toEqual([]);
+    });
+
+    it("fails the run, saying so, once it has waited as long as it may", async () => {
+      provisionComputer.mockRejectedValue(new SandboxSlotsFullError());
+
+      const running = runRoutine([{ name: "list_files", args: { path: "" } }]);
+      let ended = false;
+      void running.then(() => {
+        ended = true;
+      });
+      await vi.advanceTimersByTimeAsync(29 * MINUTE);
+      expect(ended).toBe(false);
+      await vi.advanceTimersByTimeAsync(2 * MINUTE);
+      const { finalizeRun, enqueue } = await running;
+
+      expect(finalizeRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ outcome: "failed", error: COMPUTER_SLOTS_FULL_ERROR }),
+      );
+      expect(continueJobs(enqueue)).toEqual([]);
+      expect(sink.events.filter((event) => event.level === "error")).toEqual([]);
+    });
+  });
 
   it("requeues a run aborted by shutdown so the next worker resumes it", async () => {
     const { finalizeRun, prisma, run, enqueue, resumeOnNextWorker } = await runRoutine(

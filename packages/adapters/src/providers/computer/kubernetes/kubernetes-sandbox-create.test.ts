@@ -1,5 +1,6 @@
 import type { ConfigurationOptions, V1Pod } from "@kubernetes/client-node";
 import type { AdapterContext } from "@rakazo/adapter-kit";
+import { SandboxSlotsFullError } from "@rakazo/adapter-kit";
 import { deferred } from "@rakazo/core/test-async";
 import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -126,6 +127,37 @@ describe("Kubernetes pod create requests", () => {
     await vi.waitFor(() => expect(deleteNamespacedPod).toHaveBeenCalledOnce());
     await vi.advanceTimersByTimeAsync(20_000);
     await assertion;
+  });
+
+  it.each([
+    [
+      "a full quota as having no slot",
+      'pods "rakazo-bot-a" is forbidden: exceeded quota: computers, requested: pods=1, used: pods=4, limited: pods=4',
+      true,
+    ],
+    [
+      "missing permissions as they are",
+      'pods is forbidden: User "example" cannot create resource "pods" in API group ""',
+      false,
+    ],
+  ])("reports %s", async (_name, message, full) => {
+    const refusal = Object.assign(new Error("HTTP-Code: 403"), {
+      code: 403,
+      body: JSON.stringify({ kind: "Status", reason: "Forbidden", message, code: 403 }),
+    });
+    const deleteNamespacedPod = vi.fn();
+    const failure = await providerFor({
+      readNamespacedPod: vi.fn().mockRejectedValue(missing),
+      createNamespacedPod: vi.fn().mockRejectedValue(refusal),
+      deleteNamespacedPod,
+    })
+      .provision(request, context)
+      .catch((error: unknown) => error);
+    if (full) {
+      expect(failure).toBeInstanceOf(SandboxSlotsFullError);
+      expect(failure).toMatchObject({ cause: refusal });
+    } else expect(failure).toBe(refusal);
+    expect(deleteNamespacedPod).not.toHaveBeenCalled();
   });
 
   it("keeps a conflicting owned pod on the reuse path", async () => {
