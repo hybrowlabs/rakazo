@@ -12,7 +12,10 @@ import {
 } from "@rakazo/contracts";
 import { pollUntil } from "@rakazo/core";
 import { DEFAULT_SANDBOX_IDLE_MS, sandboxIdleMs } from "../../computers/computer-idle.js";
-import { ComputerRecoveryRequiredError } from "../../computers/computer-lifecycle.js";
+import {
+  ComputerBusyError,
+  ComputerRecoveryRequiredError,
+} from "../../computers/computer-lifecycle.js";
 import { isSandboxDamagedError } from "../../computers/sandbox/sandbox-errors.js";
 
 const COMPUTER_RUN_ERRORS = new Set([
@@ -53,7 +56,8 @@ const SLOT_RETRY_MS = 15_000;
  * Starts a computer, waiting while the provider has no slot for it. A slot frees when an idle
  * computer sleeps, so the wait outlasts several idle sleeps, then ends with the refusal. The run
  * waits inside its turn, as it does for its computer's lease: starting the turn over would call
- * the model again on every try.
+ * the model again on every try. For the same reason it waits on when another bot of a shared
+ * computer is trying to start it, which would also restart the time limit.
  */
 export async function startWhenSlotFrees(
   start: () => Promise<ComputerRef>,
@@ -65,6 +69,7 @@ export async function startWhenSlotFrees(
       try {
         return await start();
       } catch (error) {
+        if (refusal && error instanceof ComputerBusyError) return undefined;
         if (!(error instanceof SandboxSlotsFullError)) throw error;
         refusal = error;
         return undefined;
