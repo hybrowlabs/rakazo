@@ -54,7 +54,7 @@ export function untilAborted(signal: AbortSignal): Promise<never> {
 /**
  * Runs work that ends by deleting a machine nothing points at, on a faked clock, so neither the
  * pauses between tries nor a try's deadline is waited out. Returns what the work rejected with
- * and the machines it reported as left behind.
+ * and logged, and the machines it reported as left behind.
  */
 export async function settleMachineCleanup(work: () => Promise<unknown>) {
   const sink = createTestSink();
@@ -79,7 +79,7 @@ export async function settleMachineCleanup(work: () => Promise<unknown>) {
     const left = sink.events
       .filter((event) => event.level === "error" && event.message === "sandbox.cleanup_failed")
       .map(({ provider, machineId }) => ({ provider, machineId }));
-    return { error, left };
+    return { error, left, events: sink.events };
   } finally {
     deadlines.mockRestore();
     vi.useRealTimers();

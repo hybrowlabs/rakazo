@@ -18,7 +18,7 @@ import type {
   SandboxProvider,
 } from "@rakazo/adapter-kit";
 import { COMPUTER_CACHE_ENV } from "@rakazo/core/node/desktop-runtime";
-import { bestEffort } from "@rakazo/logging";
+import { bestEffort, getLogger } from "@rakazo/logging";
 import type { RawExecEvent } from "../../../computers/sandbox/exec-computer.js";
 import {
   RawExecChannel,
@@ -250,6 +250,8 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
   private readonly homeColocateNamespace: string | undefined;
   private readonly homeColocateLabels: Record<string, string>;
   private clientsValue: KubernetesSandboxSdk | undefined;
+  /** The uid last logged under each pod name. A bot reuses its name, so this stays one per bot. */
+  private readonly loggedEndedPods = new Map<string, string>();
 
   constructor(options: KubernetesSandboxOptions = {}, clients?: KubernetesSandboxSdk) {
     super("kubernetes", "Kubernetes");
@@ -314,6 +316,7 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     // Keep an unmounted live pod until the normal checkpoint and stop save its files.
     // The next fresh pod will mount that saved home.
     if (pod && isTerminalPod(pod)) {
+      this.logEndedPod(podName, pod);
       await this.deletePod(podName);
       await this.waitForDeletion(podName, context.signal);
       pod = undefined;
@@ -566,9 +569,33 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
         const { uid, labels, deletionTimestamp } = pod?.metadata ?? {};
         if (!pod || !uid || deletionTimestamp || !isTerminalPod(pod)) return;
         if (labels?.[BOT_ID_LABEL] !== computer.botId) return;
+        this.logEndedPod(name, pod);
         await this.deletePod(name, signal, uid);
       },
     );
+  }
+
+  /**
+   * Records why a pod ended, once per pod: deleting it removes the only other record. Leaves out
+   * the status messages, which can hold what the user's programs printed. An evicted pod may have
+   * no container status.
+   */
+  private logEndedPod(name: string, pod: V1Pod): void {
+    const uid = pod.metadata?.uid;
+    if (uid) {
+      if (this.loggedEndedPods.get(name) === uid) return;
+      this.loggedEndedPods.set(name, uid);
+    }
+    const container = pod.status?.containerStatuses?.find((entry) => entry.name === CONTAINER_NAME);
+    const ended = container?.state?.terminated;
+    getLogger().warn("sandbox.pod_ended", {
+      provider: "kubernetes",
+      machineId: name,
+      phase: pod.status?.phase,
+      reason: pod.status?.reason,
+      containerReason: ended?.reason,
+      exitCode: ended?.exitCode,
+    });
   }
 
   private async readPod(name: string, signal: AbortSignal): Promise<V1Pod | undefined> {
@@ -615,6 +642,7 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
       if (!pod) throw new Error(`Kubernetes pod ${name} disappeared while starting`);
       if (pod.metadata?.deletionTimestamp) throw computerGoneError("Kubernetes", name);
       if (isTerminalPod(pod)) {
+        this.logEndedPod(name, pod);
         throw new Error(`Kubernetes pod ${name} entered phase ${pod.status?.phase ?? "Unknown"}`);
       }
       if (
