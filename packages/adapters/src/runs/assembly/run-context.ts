@@ -734,7 +734,8 @@ export function restoreTurnCheckpointEffects(
     if (ctx.tools.routineItems) {
       ctx.state.routineItemNotes = routineItemNotes.safeParse(saved.routineItemNotes).data;
     }
-    return turnCheckpoint;
+    // Pass the sanitized transcript, not the original legacy blob, to the runtime.
+    return JSON.stringify(saved);
   } catch (error) {
     if (error instanceof PausedTurnToolsUnavailableError) throw error;
     // Incompatible transcripts use the existing canonical approval replay.

@@ -102,6 +102,69 @@ describe("turn checkpoint", () => {
     expect(JSON.stringify(legacy)).toBe(serialized);
     expect(transcript.content).toEqual([{ type: "text", text: "Fixture recorded speech" }]);
   });
+  it("omits mail including wrappers and preserves only a pending send's wire identity", () => {
+    const call = (id: string, name: string, args: Record<string, unknown>) =>
+      ({ type: "toolCall", id, name, arguments: args }) as const;
+    const result = (id: string, name: string, text: string): Message => ({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: name,
+      content: [{ type: "text", text }],
+      details: { echoed: text },
+      timestamp: 0,
+      isError: false,
+    });
+    const turn = {
+      ...checkpoint,
+      pendingToolCallId: "pending-send",
+      messages: [
+        checkpoint.messages[0]!,
+        {
+          ...assistant,
+          content: [
+            call("shared", "read_email", { id: "MARKER-READ-ARGS" }),
+            call("sent", "send_email", { to: "a@bots.test", text: "MARKER-SEND-TEXT" }),
+            call("wrapped", "use_tool", {
+              name: "send_email",
+              args: { text: "MARKER-WRAPPED-TEXT" },
+            }),
+          ],
+        } as Message,
+        result("shared", "read_email", "MARKER-INBOX-TEXT"),
+        result("sent", "send_email", "MARKER-SEND-RESULT"),
+        result("wrapped", "use_tool", "MARKER-WRAPPED-RESULT"),
+        // A later response may reuse a wire ID for a call that is not mail.
+        { ...assistant, content: [call("shared", "list_files", { path: "." })] } as Message,
+        result("shared", "list_files", "Visible file list"),
+        {
+          ...assistant,
+          content: [call("pending-send", "send_email", { text: "MARKER-PENDING-TEXT" })],
+        } as Message,
+      ],
+    };
+    const markers = [
+      "MARKER-READ-ARGS",
+      "MARKER-SEND-TEXT",
+      "MARKER-WRAPPED-TEXT",
+      "MARKER-INBOX-TEXT",
+      "MARKER-SEND-RESULT",
+      "MARKER-WRAPPED-RESULT",
+    ];
+    const model = { provider: "fixture", id: "first" };
+    const serialized = serializeTurnCheckpoint(turn);
+    // A turn saved before this change is cleaned when it is restored.
+    const restored = restoreTurnCheckpoint(JSON.stringify(turn), model);
+    for (const text of [serialized, JSON.stringify(restored)]) {
+      for (const marker of markers) expect(text).not.toContain(marker);
+      expect(text).toContain("Visible file list");
+      expect(text).not.toContain("MARKER-PENDING-TEXT");
+      expect(text).toContain('"id":"pending-send"');
+      expect(text).toContain('"id":"sent"');
+    }
+    expect(restoreTurnCheckpoint(serialized, model).messages).toEqual(restored.messages);
+    // The caller's own messages are not changed.
+    expect(JSON.stringify(turn.messages)).toContain("MARKER-INBOX-TEXT");
+  });
   it.each(["retrieval", "current"] as const)(
     "restored results use the same newest-first budget and remain shortened on rebuild (%s)",
     (strategy) => {

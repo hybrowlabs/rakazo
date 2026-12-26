@@ -1,7 +1,7 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
-import { withoutSavedToolEvidence } from "../../runs/turn/turn-checkpoint.js";
+import { savedMessageFilter } from "../../runs/turn/turn-checkpoint.js";
 import { USE_TOOL } from "../../tools/builtin.tool-definition.js";
 import { RECALLED_MEMORY_LEAD } from "../context/runtime-context.prompt.js";
 
@@ -48,7 +48,7 @@ function sentForm(message: Message): Message {
   void rakazoHistory;
   void rakazoMessageId;
   void rakazoCreatedAt;
-  const kept = withoutSavedToolEvidence(rest as Message);
+  const kept = rest as Message;
   if (kept.role !== "toolResult") return kept;
   const { details, ...result } = kept as Message & { details?: unknown };
   void details;
@@ -79,7 +79,7 @@ export function captureTurnTranscript(
   if (start < 0) return undefined;
   const promptAt = start;
   if (start > 0 && isRecall(tagged[start - 1]!)) start -= 1;
-  const messages = [...sent.slice(start), reply].map(sentForm);
+  const messages = [...sent.slice(start), reply].map(savedMessageFilter()).map(sentForm);
   const hasImage = messages.some(
     (message) =>
       typeof message.content !== "string" && message.content.some((part) => part.type === "image"),

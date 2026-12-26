@@ -66,6 +66,12 @@ export async function exportSpaces(input: {
     await holdOpen(client);
     const catalog = await readCatalog(client);
     const scope = await resolveScope(client, input.spaceIds);
+    const internalMail = await client.query(
+      `SELECT 1 FROM bot_email_messages WHERE "spaceId"=ANY($1) AND "internalOwnerId" IS NOT NULL LIMIT 1`,
+      [scope.spaceIds],
+    );
+    if (internalMail.rowCount)
+      throw new TransferError("Spaces with internal bot mail cannot be transferred.");
     if (!input.rehearsal) await assertNoWorkInFlight(client, scope);
     await assertSeparateStorage(input.storage, input.seals.destination.storageMarker);
     const { leaving, kept } = await organizationsLeaving(client, catalog, scope);

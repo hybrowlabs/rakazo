@@ -43,9 +43,9 @@ import { runToolCallIds, uniqueToolCallIdStream } from "../../runs/turn/tool-cal
 import type { ComputerModeCheckpoint } from "../../runs/turn/turn-checkpoint.js";
 import {
   restoreTurnCheckpoint,
+  savedMessageFilter,
   serializeTurnCheckpoint,
   unresolvedTurnCheckpointCalls,
-  withoutSavedToolEvidence,
 } from "../../runs/turn/turn-checkpoint.js";
 import { ContextBudgetError } from "../context/context-selection.js";
 import { neutralizeSpeakerLabels } from "../context/history-speakers.js";
@@ -418,6 +418,7 @@ export class PiAgentRuntime implements AgentRuntime {
             fallbackSystemPrompt(toolDefs.some((tool) => tool.name === "computer_observe")));
         const thinkingLevel = thinkingLevelFor(model, request.model.thinkingLevel);
         let piSession: PiSessionHandle | undefined;
+        const forRecording = savedMessageFilter();
         // Never write an unscoped transcript. Production requests carry userId;
         // callers without an authenticated context simply skip optional recording.
         if (this.sessionRecorder && context?.userId) {
@@ -436,7 +437,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 host.activeModel.config.thinkingLevel,
               ),
               systemPrompt,
-              initialMessages: history.map(withoutSavedToolEvidence),
+              initialMessages: history.map(forRecording),
             });
           } catch (error) {
             getLogger().warn("Pi session recording could not start", {
@@ -980,7 +981,7 @@ export class PiAgentRuntime implements AgentRuntime {
             // Before any copy is kept: the recording below, and the checkpoint and provider
             // payloads that reuse this same message object.
             redactAskUserDetailInMessage(event.message, request.secrets);
-            await piSession?.appendMessage(withoutSavedToolEvidence(event.message));
+            await piSession?.appendMessage(forRecording(event.message));
           }
           if (event.type === "tool_execution_start") {
             stopThinking();
@@ -1244,9 +1245,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 });
                 unresolved.delete(call);
                 toolCalls += 1;
-                await piSession?.appendMessage(
-                  withoutSavedToolEvidence(agent.state.messages.at(-1)!),
-                );
+                await piSession?.appendMessage(forRecording(agent.state.messages.at(-1)!));
                 if (host.pausePending || isTerminatingReplyResult(result)) {
                   if (!host.pausePending) {
                     // Replay must not run more calls or another model turn after the

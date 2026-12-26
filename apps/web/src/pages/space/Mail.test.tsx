@@ -530,5 +530,223 @@ it("sends to the address inside a pasted name and address", async () => {
     cc: ["sam@example.com", "ana@example.com"],
     subject: "Plan",
     text: "Draft attached.",
+    idempotencyKey: expect.any(String),
   });
+});
+
+const virtual = {
+  id: first.mailboxId,
+  provider: "bot",
+  address: "sender@bots.invalid",
+  displayName: "Reports",
+  unreadCount: 0,
+  internalCanSend: true,
+};
+function internalThread(sent = false) {
+  const thread = opened(first, []);
+  Object.assign(thread.messages[0]!, {
+    internal: true,
+    verified: false,
+    fromAddress: "peer@bots.invalid",
+    sent,
+  });
+  return thread;
+}
+function typeMail(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!;
+  act(() => {
+    setter.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function submitMail(form: HTMLFormElement) {
+  await act(async () => form.requestSubmit());
+  await settle();
+}
+
+it("keeps virtual history readable but removes compose, its shortcut, and reply when disabled", async () => {
+  api.mail.mailboxes.mockResolvedValue([{ ...virtual, internalCanSend: false }]);
+  api.mail.thread.mockResolvedValue(internalThread());
+  await renderMail();
+  expect(
+    container.querySelector('[data-testid="mail-compose-button"],button[aria-label="Compose"]'),
+  ).toBeNull();
+  await press("c");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await openConversation(first.subject);
+  expect(container.querySelector("iframe")).not.toBeNull();
+  expect(container.textContent).toContain("Internal");
+  expect(container.textContent).not.toContain("Unverified");
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(api.mail.send).not.toHaveBeenCalled();
+});
+
+it("does not offer a reply to an internal Sent copy without an incoming parent", async () => {
+  api.mail.mailboxes.mockResolvedValue([virtual]);
+  api.mail.thread.mockResolvedValue(internalThread(true));
+  await renderMail();
+  await openConversation(first.subject);
+  expect(container.querySelector("textarea")).toBeNull();
+});
+
+it("reuses an unchanged compose key on failure and changes it after edits and success", async () => {
+  api.mail.mailboxes.mockResolvedValue([virtual]);
+  api.mail.send
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockRejectedValueOnce(new Error("offline"));
+  await renderMail();
+  async function compose(text: string) {
+    await click(() => container.querySelector('button[aria-label="Compose"]'));
+    await onScreen(() => document.querySelector('[role="dialog"] textarea'));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const fields = dialog.querySelectorAll("input");
+    typeMail(fields[0]!, "peer@bots.invalid");
+    typeMail(fields[fields.length - 1]!, "Status");
+    typeMail(dialog.querySelector("textarea")!, text);
+    return dialog.querySelector("form")!;
+  }
+  const form = await compose("Hello");
+  await submitMail(form);
+  await submitMail(form);
+  typeMail(form.querySelector("textarea")!, "Edited");
+  await submitMail(form);
+  await submitMail(await compose("Edited"));
+  const keys = api.mail.send.mock.calls.map(([input]) => input.idempotencyKey);
+  expect(keys).toHaveLength(4);
+  expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).not.toBe(keys[1]);
+  expect(keys[3]).not.toBe(keys[2]);
+});
+
+it("pins a reply to its incoming message and reuses the key across a failed save and refresh", async () => {
+  api.mail.mailboxes.mockResolvedValue([virtual]);
+  const detail = internalThread();
+  api.mail.thread.mockResolvedValue(detail);
+  api.mail.send.mockRejectedValueOnce(new Error("offline"));
+  await renderMail();
+  await openConversation(first.subject);
+  const field = container.querySelector("textarea")!;
+  typeMail(field, "Confirmed");
+  await submitMail(field.form!);
+  api.mail.thread.mockResolvedValue({
+    ...detail,
+    messages: [...detail.messages, { ...detail.messages[0], id: "newer" }],
+  });
+  await act(async () => {
+    await client.invalidateQueries();
+  });
+  await settle();
+  await submitMail(field.form!);
+  const [initial, retry] = api.mail.send.mock.calls;
+  expect(initial![0]).toMatchObject({
+    idempotencyKey: expect.any(String),
+    inReplyToMessageId: first.lastMessageId,
+    to: ["peer@bots.invalid"],
+  });
+  expect(retry![0]).toEqual(initial![0]);
+});
+
+it("removes an open reply composer on a policy refresh without hiding the conversation", async () => {
+  api.mail.mailboxes.mockResolvedValue([virtual]);
+  api.mail.thread.mockResolvedValue(internalThread());
+  await renderMail();
+  await openConversation(first.subject);
+  typeMail(container.querySelector("textarea")!, "Not sent");
+  api.mail.mailboxes.mockResolvedValue([{ ...virtual, internalCanSend: false }]);
+  await act(async () => {
+    await client.invalidateQueries();
+  });
+  await settle();
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(container.querySelector("iframe")).not.toBeNull();
+  expect(api.mail.send).not.toHaveBeenCalled();
+});
+
+it("keeps external compose for a claimed mailbox but blocks a disabled local address", async () => {
+  api.mail.mailboxes.mockResolvedValue([
+    { ...virtual, address: "sender@bots.test", internalCanSend: false },
+  ]);
+  await renderMail();
+  await click(() => container.querySelector('button[aria-label="Compose"]'));
+  await onScreen(() => document.querySelector('[role="dialog"] textarea'));
+  const form = document.querySelector<HTMLFormElement>('[role="dialog"] form')!;
+  const fields = form.querySelectorAll("input");
+  typeMail(fields[0]!, "peer@BOTS.TEST");
+  typeMail(fields[2]!, "Status");
+  typeMail(form.querySelector("textarea")!, "Hello");
+  await submitMail(form);
+  expect(api.mail.send).not.toHaveBeenCalled();
+  typeMail(fields[0]!, "outside@example.test");
+  await submitMail(form);
+  expect(api.mail.send).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a compose draft and its retry key when the dialog is dismissed, and drops them on Cancel", async () => {
+  api.mail.mailboxes.mockResolvedValue([virtual]);
+  api.mail.send.mockRejectedValueOnce(new Error("offline"));
+  await renderMail();
+  const dialogNow = () => document.querySelector('[role="dialog"]');
+  async function openCompose() {
+    await click(() => container.querySelector('button[aria-label="Compose"]'));
+    await onScreen(() => document.querySelector('[role="dialog"] textarea'));
+    return dialogNow()!;
+  }
+  const first = await openCompose();
+  const fields = first.querySelectorAll("input");
+  typeMail(fields[0]!, "peer@bots.invalid");
+  typeMail(fields[fields.length - 1]!, "Status");
+  typeMail(first.querySelector("textarea")!, "Hello");
+  await submitMail(first.querySelector("form")!);
+
+  // An accidental Escape closes the dialog but not the draft.
+  act(() => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  await settle();
+  expect(dialogNow()).toBeNull();
+  const again = await openCompose();
+  expect(again.querySelector("textarea")!.value).toBe("Hello");
+  await submitMail(again.querySelector("form")!);
+  const [initial, retry] = api.mail.send.mock.calls;
+  expect(api.mail.send).toHaveBeenCalledTimes(2);
+  expect(retry![0].idempotencyKey).toBe(initial![0].idempotencyKey);
+
+  // Sent: the draft is gone. Cancel throws away a new one.
+  await settle();
+  const fresh = await openCompose();
+  expect(fresh.querySelector("textarea")!.value).toBe("");
+  typeMail(fresh.querySelector("textarea")!, "Not wanted");
+  const cancel = [...fresh.querySelectorAll("button")].find((b) => b.textContent === "Cancel");
+  await click(() => cancel);
+  expect(dialogNow()).toBeNull();
+  expect((await openCompose()).querySelector("textarea")!.value).toBe("");
+});
+
+it("copies the reply reference of an incoming internal message, and offers none on a Sent copy or when sending is off", async () => {
+  const writeText = vi.fn(async (_text: string) => undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  const copyButton = () => container.querySelector('button[aria-label="Copy reply reference"]');
+  api.mail.mailboxes.mockResolvedValue([virtual]);
+  const incoming = internalThread();
+  api.mail.thread.mockResolvedValue(incoming);
+  await renderMail();
+  await openConversation(first.subject);
+  await click(copyButton);
+  expect(writeText).toHaveBeenCalledWith(`In-Reply-To: ${incoming.messages[0]!.id}`);
+
+  api.mail.thread.mockResolvedValue(internalThread(true));
+  await act(async () => {
+    await client.invalidateQueries();
+  });
+  await settle();
+  expect(copyButton()).toBeNull();
+
+  api.mail.thread.mockResolvedValue(incoming);
+  api.mail.mailboxes.mockResolvedValue([{ ...virtual, internalCanSend: false }]);
+  await act(async () => {
+    await client.invalidateQueries();
+  });
+  await settle();
+  expect(copyButton()).toBeNull();
 });

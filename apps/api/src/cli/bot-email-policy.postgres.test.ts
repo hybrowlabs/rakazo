@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import { asSystem, createDb } from "@rakazo/db";
+import { asSystem, bootstrapUserSpace, createDb } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const run = promisify(execFile);
@@ -19,8 +19,129 @@ dbTests("operator bot email policy command", { timeout: 120_000 }, () => {
   });
   const command = (...args: string[]) =>
     run(process.execPath, ["--import", "tsx", "apps/api/src/cli/bot-email-policy.ts", ...args], {
-      env: process.env,
+      env: {
+        ...process.env,
+        INBOUND_EMAIL_DOMAIN: "bots.test",
+        INBOUND_EMAIL_SECRET: randomUUID(),
+        BOT_INTERNAL_MAIL_ENABLED: "true",
+      },
     });
+
+  it("prunes executable diagnostics with no arguments and returns only a count", async () => {
+    expect(JSON.parse((await command("internal-prune")).stdout)).toEqual({
+      removed: expect.any(Number),
+    });
+    await expect(command("internal-prune", "unexpected")).rejects.toMatchObject({ code: 2 });
+  });
+
+  it("registers a scope and runs one diagnostic step without disclosing message bodies", async () => {
+    const system = asSystem(db.prisma);
+    const userId = randomUUID();
+    const email = `${userId}@example.test`;
+    await system.user.create({ data: { id: userId, email, name: "Fixture", emailVerified: true } });
+    const { spaceId } = await bootstrapUserSpace(system, { id: userId });
+    const second = randomUUID();
+    await system.space.create({ data: { id: second, organizationId: spaceId, name: "Second" } });
+    await system.spaceMember.create({
+      data: {
+        id: randomUUID(),
+        spaceId: second,
+        organizationId: spaceId,
+        userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
+    await system.user.update({
+      where: { id: userId },
+      data: { botEmailInternalOrgId: spaceId, botEmailLocalOnly: true },
+    });
+    const bots = [];
+    for (const space of [spaceId, second, spaceId])
+      bots.push(
+        await system.bot.create({
+          data: { spaceId: space, userId, name: "Fixture", color: "blue" },
+        }),
+      );
+    await db.contentKeys.current(spaceId);
+    await db.contentKeys.current(second);
+    let manifestId: string | undefined;
+    try {
+      const registered = await command(
+        "internal-register",
+        email,
+        spaceId,
+        "a".repeat(64),
+        "approval-fixture",
+        ...bots.map((bot) => bot.id),
+      );
+      const parsed = JSON.parse(registered.stdout);
+      manifestId = parsed.manifestId;
+      expect(Object.keys(parsed)).toEqual(["manifestId"]);
+      expect(manifestId).toEqual(expect.any(String));
+      const result = await command("internal-smoke", manifestId!);
+      expect(JSON.parse(result.stdout)).toEqual({ step: 1, verified: true });
+      expect(result.stdout).not.toContain("No action");
+      expect(await system.botEmailSend.count({ where: { userId } })).toBe(1);
+      expect(await system.run.count({ where: { userId } })).toBe(0);
+    } finally {
+      if (manifestId) await system.botMailSmoke.delete({ where: { id: manifestId } });
+      await system.organization.delete({ where: { id: spaceId } });
+      await system.user.delete({ where: { id: userId } });
+    }
+  });
+
+  it("enrolls only a verified organization owner, repairs names and disables without widening SMTP", async () => {
+    const prisma = asSystem(db.prisma);
+    const userId = randomUUID();
+    const email = `${userId}@example.test`;
+    await prisma.user.create({ data: { id: userId, email, name: "Fixture", emailVerified: true } });
+    const { spaceId } = await bootstrapUserSpace(prisma, { id: userId });
+    try {
+      const bot = await prisma.bot.create({
+        data: { spaceId, userId, name: "Fixture", color: "blue" },
+      });
+      expect(bot.internalMailName).toBeNull();
+      await expect(command("internal", email, randomUUID())).rejects.toMatchObject({ code: 1 });
+      expect((await command("internal", email, spaceId)).stdout).toContain(
+        "Internal mail: on; active: 1; addressed: 1",
+      );
+      const first = await prisma.bot.findUniqueOrThrow({ where: { id: bot.id } });
+      expect(first.internalMailName).toMatch(/^bot-[a-f0-9]{32}$/);
+      expect((await command("internal", email, spaceId)).stdout).not.toContain(
+        first.internalMailName!,
+      );
+      expect((await command("internal", email, "off")).stdout).toContain(
+        "Internal mail: off; active: 1; addressed: 1",
+      );
+      const status = await command("internal-status", email, spaceId);
+      expect(JSON.parse(status.stdout)).toEqual({
+        serverEnabled: true,
+        enrolled: false,
+        sendingPolicyEnabled: false,
+        localOnly: true,
+        active: 1,
+        addressed: 1,
+        retainedCopies: 0,
+      });
+      expect(await prisma.user.findUnique({ where: { id: userId } })).toMatchObject({
+        botEmailInternalOrgId: null,
+        botEmailLocalOnly: true,
+        botEmailDailyLimit: 10,
+        botEmailAllowedRecipients: [],
+      });
+      expect((await prisma.bot.findUniqueOrThrow({ where: { id: bot.id } })).internalMailName).toBe(
+        first.internalMailName,
+      );
+      expect(
+        await prisma.securityEvent.count({ where: { userId, type: "bot_email.internal.policy" } }),
+      ).toBe(3);
+    } finally {
+      await prisma.securityEvent.deleteMany({ where: { userId } });
+      await prisma.organization.delete({ where: { id: spaceId } });
+      await prisma.user.delete({ where: { id: userId } });
+    }
+  });
 
   it("changes limits and reply access, records the operator change, and does not reactivate an account", async () => {
     const prisma = asSystem(db.prisma);
@@ -149,6 +270,17 @@ dbTests("operator bot email policy command", { timeout: 120_000 }, () => {
       ["status", "fixture@example.test", "extra"],
       ["allow", "fixture@example.test", "invalid"],
       ["deny", "fixture@example.test", "invalid"],
+      ["internal-smoke", randomUUID(), "unexpected"],
+      [
+        "internal-register",
+        "fixture@example.test",
+        "org",
+        "bad-hash",
+        "approval-fixture",
+        "one",
+        "two",
+        "three",
+      ],
     ])
       await expect(command(...args)).rejects.toMatchObject({
         code: 2,

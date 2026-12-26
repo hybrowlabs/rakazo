@@ -141,6 +141,7 @@ export const TABLE_PLANS: Readonly<Record<string, TablePlan>> = {
   bot_deletions: bySpace,
   bot_email_addresses: { space: `"botId" IN (${SPACE_BOTS})` },
   bot_email_messages: bySpace,
+  bot_mail_smoke: { skip: INSTALL },
   email_labels: bySpace,
   bot_email_message_labels: {
     space: `"messageId" IN (SELECT m.id FROM bot_email_messages m WHERE m."spaceId" = ANY($1))`,

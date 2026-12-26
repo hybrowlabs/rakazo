@@ -1,15 +1,25 @@
-import { randomUUID } from "node:crypto";
-import { createDb, createThreadEvents, RunHistoryWriteError, runAsSystem } from "@rakazo/db";
+import { randomBytes, randomUUID } from "node:crypto";
+import {
+  createDb,
+  createThreadEvents,
+  LocalKeyProvider,
+  openMailApprovals,
+  RunHistoryWriteError,
+  runAsSystem,
+} from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { withRunLease } from "../assembly/run-messages.js";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
-import { claimEffect, recordEffect } from "./run-effects.js";
+import { buildApprovalContinuation, claimEffect, recordEffect } from "./run-effects.js";
 
 const postgres =
   process.env.VERIFY_DATABASE === "1" && process.env.DATABASE_URL ? describe : describe.skip;
 
 postgres("tool effects under the run lease (PostgreSQL)", () => {
-  const { prisma, pool } = createDb(process.env.DATABASE_URL ?? "");
+  const { prisma, pool } = createDb(process.env.DATABASE_URL ?? "", {
+    encryptContent: true,
+    keyProvider: new LocalKeyProvider([{ id: "effects", key: randomBytes(32) }]),
+  });
   const id = `effect-lease-${randomUUID()}`;
   const spaceId = `${id}-space`;
   const fixture = <T>(fn: () => Promise<T>) => runAsSystem("test fixture", fn);
@@ -126,5 +136,26 @@ postgres("tool effects under the run lease (PostgreSQL)", () => {
 
     await sendTool(attempt("worker-2", 2), `${id}-takeover`);
     expect(send).toHaveBeenCalledWith(`${id}-takeover`);
+  });
+
+  it("binds a pending mail draft to its run and erases it on denial or claim", async () => {
+    const deps = attempt("worker-2", 2);
+    const draft = { text: "MARKER-DRAFT" };
+    await fixture(async () => {
+      for (const status of ["approved", "denied"]) {
+        const { effect } = await recordEffect(deps, run, "send_email", `${id}-${status}`, draft);
+        const where = { id: effect.id };
+        const row = await prisma.externalEffect.update({ where, data: { status } });
+        expect(JSON.stringify(row)).not.toContain(draft.text);
+        if (status === "approved") {
+          const queue = await openMailApprovals(prisma, run, [row]);
+          expect(queue).toMatchObject([{ request: draft }]);
+          expect(buildApprovalContinuation(queue, JSON.stringify)).not.toContain(draft.text);
+          await expect(openMailApprovals(prisma, { ...run, id: "other" }, [row])).rejects.toThrow();
+          expect(await claimEffect(deps, run.id, row.id, "approved")).toBe(true);
+        }
+        expect((await prisma.externalEffect.findUniqueOrThrow({ where })).request).toEqual({});
+      }
+    });
   });
 });

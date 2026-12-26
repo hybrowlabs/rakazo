@@ -113,11 +113,13 @@ export async function tryRecordAuditEvent(input: AuditEventInput): Promise<boole
 export async function recordAuditEventInTransaction(
   tx: AuditEventTx,
   input: AuditEventInput,
+  options?: { required: boolean },
 ): Promise<void> {
   const caller = input.actor.type === "user" ? securityRequestCaller() : undefined;
   await runAsSystemInTransaction(tx, "append an audit event", async () => {
     const rows = await auditRows(tx, input, caller);
-    if (rows.length) await tx.auditEvent.createMany({ data: rows });
+    const count = rows.length ? (await tx.auditEvent.createMany({ data: rows })).count : 0;
+    if (options?.required && !count) throw new Error("Required audit event was not recorded");
   });
 }
 

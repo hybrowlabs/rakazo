@@ -1,7 +1,7 @@
 import type { AgentToolCompletion } from "@rakazo/adapter-kit";
 import { redactSecrets } from "@rakazo/core";
 import type { ThreadEvents } from "@rakazo/db";
-import { RunHistoryWriteError } from "@rakazo/db";
+import { MAIL_TOOL, RunHistoryWriteError } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { isToolPauseResult } from "../../approvals/approval-effect.js";
 import { sanitizeConnectorError } from "../../integrations/connector-safety.js";
@@ -10,7 +10,15 @@ import { refusalCode } from "./tool-refusal.js";
 import { isFailedToolResult, toolResultError } from "./tool-result-error.js";
 
 /** Tools whose results or errors may carry secret values or their names are not kept or logged. */
-export const SECRET_TOOL = /secret/i;
+export { MAIL_TOOL };
+export function mailCall(name: string, args: unknown): boolean {
+  if (MAIL_TOOL.test(name)) return true;
+  if (name !== "use_tool") return false;
+  const target = (args as { name?: unknown } | null)?.name;
+  return typeof target !== "string" || MAIL_TOOL.test(target);
+}
+const SECRET_TOOL = /secret/i;
+export const sensitiveTool = (name: string) => SECRET_TOOL.test(name) || MAIL_TOOL.test(name);
 
 function isAuditableToolResult(value: unknown): value is {
   kind: "agent_tool_result";
@@ -76,7 +84,7 @@ export function toolCompletionAuditPayload(
     durationMs,
     outcome: outcome === "failed" ? "error" : (outcome ?? "paused"),
   };
-  if (error !== undefined && !SECRET_TOOL.test(completion.name)) {
+  if (error !== undefined && !sensitiveTool(completion.name)) {
     payload.error = sanitizeConnectorError(error, secrets);
   }
   if (!isAuditableToolResult(completion.result)) return payload;
@@ -128,7 +136,7 @@ export async function appendToolCompletionAudit(
     payload.outcome === "error" &&
     !refused &&
     !isRefusedResult(completion.result) &&
-    !SECRET_TOOL.test(completion.name)
+    !sensitiveTool(completion.name)
       ? typeof payload.error === "string"
         ? payload.error
         : code !== undefined && code !== 0

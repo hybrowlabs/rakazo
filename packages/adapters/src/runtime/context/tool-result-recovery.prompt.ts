@@ -1,4 +1,5 @@
 export const TOOL_RESULT_UNAVAILABLE = "That tool result is unavailable in this attempt.";
+export const MAIL_RESULT_OMITTED = "Mail is not kept in a saved turn. Read it again to see it.";
 export const TOOL_RESULT_BAD_OFFSET =
   "Invalid offset. Use nextOffset from the previous page or omit offset to start again.";
 export const RECOVERABLE_TEXT_OMITTED = "[…]";

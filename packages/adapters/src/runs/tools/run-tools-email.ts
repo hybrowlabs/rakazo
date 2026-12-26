@@ -3,9 +3,18 @@ import {
   BOT_EMAIL_NAME_TAKEN,
   BotEmailNameSchema,
   BotEmailRecipientSchema,
+  hasLab,
+  resolveLabs,
 } from "@rakazo/contracts";
 import { attachmentComputerPath, redactSecrets } from "@rakazo/core";
-import { claimBotEmailName, storedEmailAttachments } from "@rakazo/db";
+import type { MailRun } from "@rakazo/db";
+import {
+  authorizeMailRun,
+  claimBotEmailName,
+  mailAccess,
+  storedEmailAttachments,
+  visibleMail,
+} from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import { z } from "zod";
 import { redactConnectorPayload } from "../../integrations/connector-safety.js";
@@ -67,7 +76,7 @@ async function readEmail(ctx: RunContext, call: ToolCall) {
 
   if (input.id) {
     const email = await deps.prisma.botEmailMessage.findFirst({
-      where: { id: input.id, botId: bot.id },
+      where: { id: input.id, botId: bot.id, spaceId: bot.spaceId, AND: await readableMail(ctx) },
     });
     if (!email) return call.finish({ error: "No email with that id in your inbox." });
     const offset = input.textOffset ?? 0;
@@ -89,12 +98,13 @@ async function readEmail(ctx: RunContext, call: ToolCall) {
         : [],
     );
     // Copied before the bot's next computer tool, where history tools put files too.
-    ctx.computer.copyEarlierFiles(kept);
+    if (kept.length) ctx.computer.copyEarlierFiles(kept);
     // A service can echo a password or code the bot holds as a secret.
     const shown = redactConnectorPayload(
       {
         id: email.id,
         from: sender(email),
+        ...(email.internalOwnerId ? { internal: true } : {}),
         ...(email.sent ? { sent: true } : { verified: email.verified }),
         to: email.to,
         ...(email.cc.length ? { cc: email.cc } : {}),
@@ -148,6 +158,8 @@ async function readEmail(ctx: RunContext, call: ToolCall) {
     const found = await deps.prisma.botEmailMessage.findMany({
       where: {
         ...where,
+        spaceId: bot.spaceId,
+        AND: await readableMail(ctx),
         ...(checkedTo ? { receivedAt: { ...where.receivedAt, gt: checkedTo } } : {}),
         ...search?.where,
       },
@@ -159,6 +171,7 @@ async function readEmail(ctx: RunContext, call: ToolCall) {
         fromAddress: true,
         fromName: true,
         verified: true,
+        internalOwnerId: true,
         sent: true,
         subject: true,
         receivedAt: true,
@@ -191,6 +204,7 @@ async function readEmail(ctx: RunContext, call: ToolCall) {
   const listed = emails.map((email) => ({
     id: email.id,
     from: sender(email),
+    ...(email.internalOwnerId ? { internal: true } : {}),
     ...(email.sent ? { sent: true } : { verified: email.verified }),
     subject: email.subject,
     receivedAt: email.receivedAt.toISOString(),
@@ -253,6 +267,51 @@ async function claimEmailAddress(ctx: RunContext, call: ToolCall) {
   return call.finish({ address: `${parsed.data}@${domain}` });
 }
 
+const INTERNAL_MAIL_REFUSAL = "Only the bot's owner can do that.";
+
+async function mailRun(ctx: RunContext): Promise<MailRun | null> {
+  const { deps, bot, run, thread } = ctx;
+  if (
+    run.trigger !== "user" ||
+    !run.id ||
+    !run.sourceMessageId ||
+    run.botId !== bot.id ||
+    run.spaceId !== bot.spaceId ||
+    run.threadId !== thread.id ||
+    thread.groupId ||
+    thread.externalConversationId ||
+    thread.helperBotId ||
+    run.delegatedFromRunId ||
+    run.routineId ||
+    ctx.source.voiceCall ||
+    ctx.source.meetingChat ||
+    ctx.source.messagingChannelRun ||
+    !deps.email ||
+    !deps.inboundEmailDomain
+  )
+    return null;
+  const user = await deps.prisma.user.findUnique({
+    where: { id: run.userId },
+    select: { labs: true },
+  });
+  if (!user || !hasLab(resolveLabs(user.labs, deps.deploymentLabs), "mail")) return null;
+  return {
+    runId: run.id,
+    threadId: thread.id,
+    sourceMessageId: run.sourceMessageId,
+    privateChat: thread.memberUserId === run.userId && ctx.privateMemberUserId === run.userId,
+  };
+}
+
+async function readableMail(ctx: RunContext) {
+  const actor = { spaceId: ctx.bot.spaceId, userId: ctx.run.userId };
+  const origin = await mailRun(ctx);
+  if (!origin?.privateChat || !(await authorizeMailRun(ctx.deps.prisma, actor, ctx.bot.id, origin)))
+    return visibleMail(actor);
+  const access = await mailAccess(ctx.deps.prisma, actor);
+  return visibleMail(actor, access?.organizationId);
+}
+
 const Recipients = z
   .union([BotEmailRecipientSchema, z.array(BotEmailRecipientSchema)])
   .transform((value) => (Array.isArray(value) ? value : [value]));
@@ -297,10 +356,17 @@ async function sendEmail(ctx: RunContext, call: ToolCall) {
     return call.finish({ error: "The email is too long once secrets are removed. Shorten it." });
   }
   const subject = input.subject ? redactSecrets(input.subject, ctx.secrets) : undefined;
+  const origin = await mailRun(ctx);
 
   const outcome = await sendBotEmailCore(
-    { prisma: deps.prisma, email: deps.email, inboundEmailDomain: domain },
     {
+      prisma: deps.prisma,
+      email: deps.email,
+      inboundEmailDomain: domain,
+      notifyPeer: async (spaceId) => deps.events?.publishSpaceChange?.(spaceId, "mail"),
+    },
+    {
+      tool: { run: origin },
       actor: { spaceId: bot.spaceId, userId: run.userId },
       bot,
       to: input.to,
@@ -313,6 +379,13 @@ async function sendEmail(ctx: RunContext, call: ToolCall) {
     },
   );
   if (!outcome.ok) {
+    if (
+      !origin?.privateChat &&
+      input.to.some(
+        (addr) => addr.endsWith("@bots.invalid") || addr.endsWith(`@${domain.toLowerCase()}`),
+      )
+    )
+      return call.finish({ error: INTERNAL_MAIL_REFUSAL });
     return call.finish({
       error: outcome.message,
       ...(outcome.existingId ? { id: outcome.existingId } : {}),
@@ -324,6 +397,7 @@ async function sendEmail(ctx: RunContext, call: ToolCall) {
       deps.events.publishSpaceChange(run.spaceId, "mail"),
     );
   }
+  if (outcome.internal && !origin?.privateChat) return call.finish({ sent: true });
   const { id, from, to } = outcome.result;
   return call.finish({
     sent: true,
