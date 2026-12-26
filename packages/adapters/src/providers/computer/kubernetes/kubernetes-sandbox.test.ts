@@ -200,6 +200,89 @@ describe("KubernetesSandboxProvider", () => {
     });
   });
 
+  describe("the ended pod of a computer that is gone", () => {
+    const endedPod: V1Pod = {
+      metadata: { ...readyPod.metadata, uid: "ended" },
+      status: { phase: "Failed" },
+    };
+    const missing = Object.assign(new Error("missing"), { code: 404 });
+    const refused = () =>
+      vi.fn().mockRejectedValue({ error: new Error("Unexpected server response: 404") });
+    const run = async (
+      read: KubernetesSandboxSdk["core"]["readNamespacedPod"],
+      del: KubernetesSandboxSdk["core"]["deleteNamespacedPod"],
+    ) => {
+      const provider = providerFor(
+        { readNamespacedPod: read, deleteNamespacedPod: del },
+        refused(),
+      );
+      return settleMachineCleanup(() => provider.prepare(computer, context));
+    };
+
+    it("is deleted by uid, trying a failed delete again", async () => {
+      const del = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("connection reset"))
+        .mockResolvedValue({ status: "Success" });
+
+      const { error, left } = await run(vi.fn().mockResolvedValue(endedPod), del);
+
+      expect(isSandboxGoneError(error)).toBe(true);
+      expect(left).toEqual([]);
+      expect(del).toHaveBeenCalledTimes(2);
+      expect(del.mock.calls[1]?.[0]).toEqual({
+        name: "pod",
+        namespace: "rakazo-sandboxes",
+        body: {
+          gracePeriodSeconds: 0,
+          propagationPolicy: "Background",
+          preconditions: { uid: "ended" },
+        },
+      });
+    });
+
+    it("counts as deleted when a newer pod took its name before the delete", async () => {
+      const del = vi.fn().mockRejectedValue(Object.assign(new Error("conflict"), { code: 409 }));
+
+      const { error, left } = await run(vi.fn().mockResolvedValue(endedPod), del);
+
+      expect(isSandboxGoneError(error)).toBe(true);
+      expect(left).toEqual([]);
+      expect(del).toHaveBeenCalledOnce();
+    });
+
+    it.each<[string, () => Promise<V1Pod>]>([
+      [
+        "a newer running pod",
+        async () => ({ ...readyPod, metadata: { ...readyPod.metadata, uid: "new" } }),
+      ],
+      ["no pod", () => Promise.reject(missing)],
+      ["a pod that cannot be read", () => Promise.reject(new Error("API unavailable"))],
+      [
+        "a pod already being deleted",
+        async () => ({
+          ...endedPod,
+          metadata: { ...endedPod.metadata, deletionTimestamp: new Date() },
+        }),
+      ],
+      [
+        "another bot's pod",
+        async () => ({
+          ...endedPod,
+          metadata: { uid: "ended", labels: { "rakazo-bot-id": "bot-b" } },
+        }),
+      ],
+    ])("deletes nothing when its name now has %s", async (_state, pod) => {
+      const del = vi.fn();
+      const read = vi.fn().mockImplementation(pod).mockResolvedValueOnce(endedPod);
+
+      const { error } = await run(read, del);
+
+      expect(isSandboxGoneError(error)).toBe(true);
+      expect(del).not.toHaveBeenCalled();
+    });
+  });
+
   it("validates the immutable computer image without package installation", async () => {
     const exec = successfulExec();
     const provider = providerFor({}, exec);

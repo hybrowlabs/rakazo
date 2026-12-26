@@ -45,6 +45,7 @@ import {
 } from "./computer-idle.js";
 import { EXECUTION_LEASE_MS } from "./computer-lifecycle.js";
 import { SandboxPausedError } from "./sandbox/sandbox-errors.js";
+import { settleMachineCleanup } from "./sandbox/sandbox-test-support.js";
 import { BrowserStillRunningError } from "./screens/computer-screens.js";
 
 describe("sandbox idle", () => {
@@ -1000,16 +1001,26 @@ describe("sandbox idle", () => {
     expect(goneRuns(harness)).toEqual([harness.computer.id]);
   });
 
-  it.each([
-    ["within", () => new Date()],
-    ["past", () => new Date(0)],
-  ])("stops a dead Kubernetes pod %s its active limit", async (_limit, runningSince) => {
-    const sink = createTestSink();
-    installLogger(createLogger({ service: "test", sinks: [sink] }));
-    const harness = idleHarness({ runningSince: runningSince() });
+  /** A computer whose pod was killed; the pod stays until `del` removes it. */
+  function deadPodHarness(runningSince: Date, del: () => Promise<unknown>) {
+    const harness = idleHarness({ runningSince });
     harness.computer.kind = "kubernetes";
+    let deleted = false;
+    const deletePod = vi.fn(async (_request: unknown) => {
+      await del();
+      deleted = true;
+    });
     const sandbox = providerFor(
-      { readNamespacedPod: vi.fn().mockResolvedValue({ status: { phase: "Failed" } }) },
+      {
+        readNamespacedPod: vi.fn(async () => {
+          if (deleted) throw Object.assign(new Error("missing"), { code: 404 });
+          return {
+            metadata: { uid: "dead-pod", labels: { "rakazo-bot-id": harness.computer.homeKey } },
+            status: { phase: "Failed" },
+          };
+        }),
+        deleteNamespacedPod: deletePod as never,
+      },
       vi.fn(async (...args) => {
         queueMicrotask(() =>
           args[8]?.({ status: "Failure", message: 'container not found ("computer")', code: 500 }),
@@ -1017,15 +1028,46 @@ describe("sandbox idle", () => {
         return { close: vi.fn() } as never;
       }),
     );
+    return { harness, sandbox, deletePod };
+  }
+
+  it.each([
+    ["within", () => new Date()],
+    ["past", () => new Date(0)],
+  ])("stops and deletes a dead Kubernetes pod %s its active limit", async (_limit, since) => {
+    const sink = createTestSink();
+    installLogger(createLogger({ service: "test", sinks: [sink] }));
+    const { harness, sandbox, deletePod } = deadPodHarness(since(), async () => {});
 
     await sleepComputerIfIdle({ ...harness.deps, sandbox }, harness.computer.id);
 
+    expect(deletePod).toHaveBeenCalledOnce();
+    expect(deletePod.mock.calls[0]?.[0]).toMatchObject({
+      name: "computer",
+      body: { preconditions: { uid: "dead-pod" } },
+    });
     expect(harness.computer.state).toBe("stopped");
     expect(harness.computer.providerRef).toBeNull();
     expect(harness.computer.homeRevision).toBe("rev-before");
     expect(harness.home.commit).not.toHaveBeenCalled();
     expect(harness.jobs.enqueue).not.toHaveBeenCalled();
     expect(sink.events.some((event) => event.message === "computer.stuck")).toBe(false);
+  });
+
+  it("stops a computer whose dead Kubernetes pod cannot be deleted", async () => {
+    const { harness, sandbox } = deadPodHarness(new Date(), async () => {
+      throw new Error("API unavailable");
+    });
+
+    const { error, left } = await settleMachineCleanup(() =>
+      sleepComputerIfIdle({ ...harness.deps, sandbox }, harness.computer.id),
+    );
+
+    expect(error).toBeUndefined();
+    expect(left).toContainEqual({ provider: "kubernetes", machineId: "computer" });
+    expect(harness.computer.state).toBe("stopped");
+    expect(harness.computer.providerRef).toBeNull();
+    expect(harness.jobs.enqueue).not.toHaveBeenCalled();
   });
 
   it("notes when the provider last reported the computer running", async () => {
