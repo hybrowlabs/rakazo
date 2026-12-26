@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AdapterContext, SandboxProvider } from "@rakazo/adapter-kit";
-import { SandboxDamagedError } from "@rakazo/adapter-kit";
+import { SandboxDamagedError, SandboxSlotsFullError } from "@rakazo/adapter-kit";
 import type * as Db from "@rakazo/db";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -260,6 +260,33 @@ describe("computer recovery preserves live work", () => {
     expect(hydrate).toHaveBeenCalledOnce();
     expect(mounted).toEqual(["notes.txt"]);
     expect(row).toMatchObject({ state: "running", kind: "docker" });
+  });
+
+  it.each([
+    ["stopped", "stopped"],
+    ["suspended", "suspended"],
+    ["running", "running"],
+    // Restoring an abandoned claim would make it look live and hold off the next start.
+    ["booting", "error"],
+  ])("leaves a %s computer %s when the provider has no slot for it", async (state, after) => {
+    const { deps, row } = await fixture();
+    Object.assign(row, { state, restorePending: true });
+    vi.spyOn(deps.sandbox, "isRunning").mockResolvedValue(false);
+    const refusal = new SandboxSlotsFullError();
+    const provision = vi.spyOn(deps.sandbox, "provision").mockRejectedValueOnce(refusal);
+    if (state === "booting") vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const refused = expect(provisionComputer(deps, row.id, context)).rejects.toBe(refusal);
+      if (state === "booting") await vi.advanceTimersByTimeAsync(60_000);
+      await refused;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(row).toMatchObject({ state: after, restorePending: true });
+
+    await provisionComputer(deps, row.id, context);
+    expect(provision).toHaveBeenCalledTimes(2);
+    expect(row.state).toBe("running");
   });
 
   it("forgets a missing cache only once its start holds the claim", async () => {

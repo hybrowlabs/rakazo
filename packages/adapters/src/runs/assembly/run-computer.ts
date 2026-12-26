@@ -1,18 +1,23 @@
 import type { ComputerRef } from "@rakazo/adapter-kit";
+import { SandboxSlotsFullError } from "@rakazo/adapter-kit";
 import {
   COMPUTER_DAMAGED_ERROR,
   COMPUTER_PROVIDER_UNAVAILABLE_ERROR,
   COMPUTER_RATE_LIMIT_ERROR,
   COMPUTER_RECOVERY_REQUIRED_ERROR,
+  COMPUTER_SLOTS_FULL_ERROR,
   COMPUTER_START_FAILED_ERROR,
   COMPUTER_UNRESPONSIVE_ERROR,
   isComputerAllowanceUsed,
 } from "@rakazo/contracts";
+import { pollUntil } from "@rakazo/core";
+import { DEFAULT_SANDBOX_IDLE_MS, sandboxIdleMs } from "../../computers/computer-idle.js";
 import { ComputerRecoveryRequiredError } from "../../computers/computer-lifecycle.js";
 import { isSandboxDamagedError } from "../../computers/sandbox/sandbox-errors.js";
 
 const COMPUTER_RUN_ERRORS = new Set([
   COMPUTER_RATE_LIMIT_ERROR,
+  COMPUTER_SLOTS_FULL_ERROR,
   COMPUTER_PROVIDER_UNAVAILABLE_ERROR,
   COMPUTER_UNRESPONSIVE_ERROR,
   COMPUTER_START_FAILED_ERROR,
@@ -40,6 +45,40 @@ export class RunComputerFailedError extends Error {
     super(computerRunError(computerError), { cause: computerError });
     this.name = "RunComputerFailedError";
   }
+}
+
+const SLOT_RETRY_MS = 15_000;
+
+/**
+ * Starts a computer, waiting while the provider has no slot for it. A slot frees when an idle
+ * computer sleeps, so the wait outlasts several idle sleeps, then ends with the refusal. The run
+ * waits inside its turn, as it does for its computer's lease: starting the turn over would call
+ * the model again on every try.
+ */
+export async function startWhenSlotFrees(
+  start: () => Promise<ComputerRef>,
+  signal: AbortSignal,
+): Promise<ComputerRef> {
+  let refusal: SandboxSlotsFullError | undefined;
+  return pollUntil(
+    async () => {
+      try {
+        return await start();
+      } catch (error) {
+        if (!(error instanceof SandboxSlotsFullError)) throw error;
+        refusal = error;
+        return undefined;
+      }
+    },
+    {
+      intervalMs: SLOT_RETRY_MS,
+      timeoutMs: 3 * Math.max(sandboxIdleMs(), DEFAULT_SANDBOX_IDLE_MS),
+      signal,
+      onTimeout: (): never => {
+        throw refusal;
+      },
+    },
+  );
 }
 
 /**

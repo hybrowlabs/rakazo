@@ -1,6 +1,7 @@
 import {
   SandboxDiskTooLargeError,
   SandboxRateLimitError,
+  SandboxSlotsFullError,
   SandboxUnavailableError,
   SandboxUnresponsiveError,
 } from "@rakazo/adapter-kit";
@@ -546,9 +547,13 @@ export async function retryRunSetup(
     setupError instanceof PausedTurnToolsUnavailableError ||
     setupError instanceof PausedTurnModelUnlistedError ||
     setupError instanceof VaultKeyUnavailableError;
-  // Computer recovery needs user action, and a task without authorization must end.
+  // Computer recovery needs user action, a task without authorization must end, and a run out of
+  // computer slots already waited as long as it may.
   const cannotContinue =
-    recoveryRequired || diskTooLarge || setupError instanceof RunOriginUnauthorizedError;
+    recoveryRequired ||
+    diskTooLarge ||
+    setupError instanceof SandboxSlotsFullError ||
+    setupError instanceof RunOriginUnauthorizedError;
   // Named here, not left to the log context, so the line is found by run wherever it is written.
   const runFields = {
     "run.id": runId,

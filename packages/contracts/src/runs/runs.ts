@@ -4,6 +4,9 @@ import { Id, IsoDate, RunStatus } from "../ids.js";
 /** The computer provider refused a request at its own rate limit; the run tells the user to wait. */
 export const COMPUTER_RATE_LIMIT_ERROR = "Too many computer requests. Try again later.";
 
+/** The server runs as many computers as it allows, and none stopped while the run waited. */
+export const COMPUTER_SLOTS_FULL_ERROR = "All bot computers are in use. Try again later.";
+
 /** The organization spent this period's computer allowance; computers start again at renewal. */
 export const COMPUTER_ALLOWANCE_USED_ERROR = "No computer hours left.";
 

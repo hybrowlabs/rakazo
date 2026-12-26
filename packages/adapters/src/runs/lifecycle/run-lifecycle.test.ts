@@ -2,6 +2,7 @@ import {
   runContinueJob,
   SandboxDamagedError,
   SandboxDiskTooLargeError,
+  SandboxSlotsFullError,
   SandboxUnavailableError,
   SandboxUnresponsiveError,
 } from "@rakazo/adapter-kit";
@@ -316,6 +317,7 @@ describe("retrying a run whose setup failed", () => {
   it.each([
     ["whose system is damaged", () => new SandboxDamagedError()],
     ["too large to start", () => new SandboxDiskTooLargeError()],
+    ["that found no slot in its whole wait", () => new SandboxSlotsFullError()],
   ])("ends the run at once, with a warning, for a computer %s", async (_name, error) => {
     const failure = error();
     const ended = await retry(failure);
