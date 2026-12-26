@@ -15,6 +15,7 @@ import {
 import { deferred, flush } from "@rakazo/core/test-async";
 import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ComputerBusyError } from "../../computers/computer-lifecycle.js";
 import { NoneSandboxProvider } from "../../providers/computer/none/none-sandbox.js";
 import { VaultKeyUnavailableError } from "../../secrets/bot-secrets.js";
 import * as runMessages from "../assembly/run-messages.js";
@@ -1040,6 +1041,43 @@ describe("run computer provisioning", () => {
 
       expect(finalizeRun).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ outcome: "completed" }),
+      );
+      expect(runtimeRun).toHaveBeenCalledOnce();
+      expect(continueJobs(enqueue)).toEqual([]);
+    });
+
+    it("waits on in the same turn while another bot of the computer is starting it", async () => {
+      const freeAt = Date.now() + 12 * MINUTE;
+      provisionComputer.mockImplementation(async () => {
+        if (Date.now() < freeAt) throw new SandboxSlotsFullError();
+        if (Date.now() < freeAt + MINUTE) throw new ComputerBusyError();
+        return COMPUTER;
+      });
+
+      const running = runRoutine([{ name: "list_files", args: { path: "" } }]);
+      await vi.advanceTimersByTimeAsync(14 * MINUTE);
+      const { finalizeRun, runtimeRun, enqueue } = await running;
+
+      expect(finalizeRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ outcome: "completed" }),
+      );
+      expect(runtimeRun).toHaveBeenCalledOnce();
+      expect(continueJobs(enqueue)).toEqual([]);
+    });
+
+    it("keeps its time limit when another bot of the computer tries at the same moment", async () => {
+      let tries = 0;
+      provisionComputer.mockImplementation(async () => {
+        tries += 1;
+        throw tries % 10 === 0 ? new ComputerBusyError() : new SandboxSlotsFullError();
+      });
+
+      const running = runRoutine([{ name: "list_files", args: { path: "" } }]);
+      await vi.advanceTimersByTimeAsync(31 * MINUTE);
+      const { finalizeRun, runtimeRun, enqueue } = await running;
+
+      expect(finalizeRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ outcome: "failed", error: COMPUTER_SLOTS_FULL_ERROR }),
       );
       expect(runtimeRun).toHaveBeenCalledOnce();
       expect(continueJobs(enqueue)).toEqual([]);
