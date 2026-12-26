@@ -12,7 +12,7 @@ import type {
 import { SandboxFileTooLargeError } from "@rakazo/adapter-kit";
 import { COMPUTER_CACHE_ENV } from "@rakazo/core/node/desktop-runtime";
 import { boundedSandboxCommandTimeoutMs } from "@rakazo/core/node/sandbox-command";
-import { getLogger } from "@rakazo/logging";
+import { bestEffort, getLogger } from "@rakazo/logging";
 import {
   MAX_WORKSPACE_FILE_BYTES,
   shouldSkipPortableWorkspaceFile,
@@ -488,7 +488,7 @@ export class ExecComputer {
         }
       }
     } finally {
-      await this.run(
+      const removed = this.run(
         computer,
         ["rm", "-f", "--", listPath],
         {
@@ -497,6 +497,9 @@ export class ExecComputer {
         },
         10_000,
       );
+      // A finished export stands even if the computer dies now. After a failed one, this can be
+      // what reports that the computer is gone.
+      await (code === 0 ? bestEffort("remove a workspace export's file list", removed) : removed);
     }
     if (code !== 0) throw new Error(stderr || "could not export computer workspace");
     reader.finish();
